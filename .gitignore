@@ -16,6 +16,9 @@ causal_factory/out/
 part2_factory/out/
 /out/
 
+# Local scratch / deprecated archive
+junkyard/
+
 # Local secrets & OS metadata
 .env
 .env.*
