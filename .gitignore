@@ -1,3 +1,6 @@
+# Junkyard
+junkyard/
+
 # Rust build artifacts
 /target/
 **/*.rs.bk
