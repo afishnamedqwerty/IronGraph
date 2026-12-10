@@ -1,0 +1,24 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Python bytecode & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Generated WORLDSIM datasets & local Tinker run outputs
+causal_factory/out/
+part2_factory/out/
+/out/
+
+# Local secrets & OS metadata
+.env
+.env.*
+.DS_Store
+*.pem
+*.key

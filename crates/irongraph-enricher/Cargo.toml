@@ -1,0 +1,17 @@
+[package]
+name = "irongraph-enricher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+irongraph-contracts.workspace = true
+irongraph-detectors.workspace = true
+irongraph-graph.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

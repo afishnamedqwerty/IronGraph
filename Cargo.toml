@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/irongraph-contracts",
+    "crates/irongraph-telemetry",
+    "crates/irongraph-graph",
+    "crates/irongraph-detectors",
+    "crates/irongraph-enricher",
+    "crates/irongraph-mcp",
+    "crates/irongraph-sglang",
+    "crates/irongraph-calibrator",
+    "crates/irongraph-cedar",
+    "crates/irongraph-server",
+]
+
+[workspace.package]
+version = "2.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["IronGraph Engineering"]
+
+[workspace.dependencies]
+anyhow = "1.0.100"
+axum = { version = "0.7.9", default-features = false, features = ["http1", "tokio", "matched-path", "original-uri", "query", "tower-log", "tracing"] }
+base64 = "0.22.1"
+chrono = { version = "0.4.42", features = ["serde"] }
+clap = { version = "4.5.56", features = ["derive", "env"] }
+dashmap = "6.1.0"
+hex = "0.4.3"
+hmac = "0.12.1"
+jsonschema = "0.25.1"
+petgraph = "0.7.1"
+rand = "0.8.5"
+rand_chacha = "0.3.1"
+regex = "1.12.2"
+reqwest = { version = "0.12.25", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+serde_yaml = "0.9.34"
+sha2 = "0.10.9"
+thiserror = "2.0.17"
+tokio = { version = "1.49.0", features = ["full"] }
+tower = "0.5.2"
+tracing = "0.1.43"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter", "json"] }
+uuid = { version = "1.19.0", features = ["v4", "serde"] }
+
+irongraph-contracts = { path = "crates/irongraph-contracts" }
+irongraph-telemetry = { path = "crates/irongraph-telemetry" }
+irongraph-graph = { path = "crates/irongraph-graph" }
+irongraph-detectors = { path = "crates/irongraph-detectors" }
+irongraph-enricher = { path = "crates/irongraph-enricher" }
+irongraph-mcp = { path = "crates/irongraph-mcp" }
+irongraph-sglang = { path = "crates/irongraph-sglang" }
+irongraph-calibrator = { path = "crates/irongraph-calibrator" }
+irongraph-cedar = { path = "crates/irongraph-cedar" }

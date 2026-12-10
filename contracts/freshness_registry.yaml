@@ -1,0 +1,39 @@
+# Source Freshness Registry v1.3.0
+version: "1.3.0"
+sources:
+  okta:
+    freshness_bound_seconds: 300
+    dlq_rate_threshold: 0.01
+    null_rate_threshold: 0.05
+  entra_id:
+    freshness_bound_seconds: 600
+    dlq_rate_threshold: 0.01
+    null_rate_threshold: 0.05
+  google_workspace:
+    freshness_bound_seconds: 5400
+    dlq_rate_threshold: 0.02
+    null_rate_threshold: 0.05
+  aws_iam:
+    freshness_bound_seconds: 600
+    dlq_rate_threshold: 0.01
+    null_rate_threshold: 0.05
+  gcp_iam:
+    freshness_bound_seconds: 600
+    dlq_rate_threshold: 0.01
+    null_rate_threshold: 0.05
+  github_enterprise:
+    freshness_bound_seconds: 600
+    dlq_rate_threshold: 0.01
+    null_rate_threshold: 0.05
+  snowflake:
+    freshness_bound_seconds: 1200
+    dlq_rate_threshold: 0.02
+    null_rate_threshold: 0.05
+  mcp_gateway:
+    freshness_bound_seconds: 180
+    dlq_rate_threshold: 0.005
+    null_rate_threshold: 0.02
+  helpdesk_itsm:
+    freshness_bound_seconds: 600
+    dlq_rate_threshold: 0.01
+    null_rate_threshold: 0.05

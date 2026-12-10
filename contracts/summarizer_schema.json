@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QuarantinedSummaryV2_1",
+  "description": "Strict 3-field JSON output schema for tool-less secgraph-summarizer.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tainted", "semantic_summary", "risk_signals"],
+  "properties": {
+    "tainted": {
+      "type": "boolean",
+      "const": true
+    },
+    "semantic_summary": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "risk_signals": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "string",
+        "enum": [
+          "CREDENTIAL_HARVEST_LANGUAGE",
+          "URGENT_MFA_BYPASS_REQUEST",
+          "OAUTH_CONSENT_SOCIAL_ENGINEERING",
+          "SUSPICIOUS_SCRIPT_EXECUTION",
+          "PROMPT_INJECTION_ATTEMPT",
+          "ROUTINE_OPERATIONAL_NOTE",
+          "AMBIGUOUS_FREE_TEXT"
+        ]
+      }
+    }
+  }
+}

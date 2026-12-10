@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SecGraphVerdictV2_1",
+  "description": "Static 100%-cached XGrammar FSM JSON Schema for Inkling-2-Mini-SecGraph v2.1.0. Positional aliases eliminate per-request grammar compilation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict_schema_version",
+    "situation_uid",
+    "triage_class",
+    "severity",
+    "hypotheses",
+    "decisive_evidence",
+    "ingestion_assessment",
+    "path_assessment",
+    "proposed_action_ladder",
+    "open_questions"
+  ],
+  "properties": {
+    "verdict_schema_version": {
+      "type": "string",
+      "const": "2.1.0"
+    },
+    "situation_uid": {
+      "type": "string",
+      "pattern": "^sit_[0-9]{8}_[a-f0-9]{6,32}$"
+    },
+    "triage_class": {
+      "type": "string",
+      "enum": ["TRUE_POSITIVE", "BENIGN_POSITIVE", "FALSE_POSITIVE", "INDETERMINATE"]
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+    },
+    "hypotheses": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "statement", "supporting", "refuting", "status"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": ["H0", "H1", "H2", "H3"]
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 400
+          },
+          "supporting": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "pattern": "^(E(0[1-9]|[1-9][0-9])|G(0[1-9]|[1-9][0-9])|N(0[1-9]|[1-9][0-9])|U(0[1-9]|[1-9][0-9])|R(0[1-9]|[1-2][0-9]|3[0-2])|D(0[1-9]|1[0-9]))$"
+            }
+          },
+          "refuting": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "pattern": "^(E(0[1-9]|[1-9][0-9])|G(0[1-9]|[1-9][0-9])|N(0[1-9]|[1-9][0-9])|U(0[1-9]|[1-9][0-9])|R(0[1-9]|[1-2][0-9]|3[0-2])|D(0[1-9]|1[0-9]))$"
+            }
+          },
+          "absent_expected_evidence": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 160
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": ["SUPPORTED", "REFUTED", "INCONCLUSIVE"]
+          }
+        }
+      }
+    },
+    "decisive_evidence": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "string",
+        "pattern": "^(E(0[1-9]|[1-9][0-9])|G(0[1-9]|[1-9][0-9])|N(0[1-9]|[1-9][0-9])|U(0[1-9]|[1-9][0-9])|R(0[1-9]|[1-2][0-9]|3[0-2])|D(0[1-9]|1[0-9]))$"
+      }
+    },
+    "ingestion_assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["graph_trust", "suspected_faults", "affected_sources"],
+      "properties": {
+        "graph_trust": {
+          "type": "string",
+          "enum": ["TRUSTED", "DEGRADED", "UNTRUSTED"]
+        },
+        "suspected_faults": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "enum": [
+              "FRESHNESS_BREACH",
+              "CANARY_MISS",
+              "RECONCILIATION_DRIFT",
+              "PERMISSION_DRIFT",
+              "ENTITY_RESOLUTION_REPAIR",
+              "DLQ_SPIKE",
+              "DETECTOR_HEARTBEAT_LOSS"
+            ]
+          }
+        },
+        "affected_sources": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{2,48}$"
+          }
+        }
+      }
+    },
+    "path_assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path_change_authorized", "remediation_candidates_ranked"],
+      "properties": {
+        "path_change_authorized": {
+          "type": "string",
+          "enum": ["YES", "NO", "UNKNOWN", "NOT_APPLICABLE"]
+        },
+        "remediation_candidates_ranked": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "pattern": "^(C(0[1-9]|[1-2][0-9]|3[0-2])|G(0[1-9]|[1-9][0-9]))$"
+          }
+        },
+        "remediation_rationale_code": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "proposed_action_ladder": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "string",
+        "enum": [
+          "NO_ACTION_AUTO_CLOSE",
+          "OPEN_PATH_REMEDIATION_PR",
+          "THROTTLE_INTEGRATION_EGRESS",
+          "REVOKE_OAUTH_CLIENT",
+          "EMIT_CAEP_SESSION_REVOKED",
+          "FREEZE_GITHUB_OIDC_TRUST_MUTATIONS",
+          "REVERT_EDGE_CREATION",
+          "EXECUTE_TIER0_PLAYBOOK",
+          "ESCALATE_HUMAN_TIER0_IC",
+          "ESCALATE_INGESTION_ONCALL"
+        ]
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "maxItems": 6,
+      "items": {
+        "type": "string",
+        "minLength": 4,
+        "maxLength": 200
+      }
+    }
+  }
+}

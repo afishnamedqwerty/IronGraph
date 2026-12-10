@@ -1,0 +1,52 @@
+# Local & Staging Production-Parity Stack for IronGraph v2.1 + Self-Hosted SGLang
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.4
+    command:
+      - redpanda start
+      - --overprovisioned
+      - --smp 1
+      - --memory 1G
+      - --kafka-addr PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr PLAINTEXT://redpanda:9092
+    ports:
+      - "9092:9092"
+
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "6379:6379"
+
+  memgraph:
+    image: memgraph/memgraph-mage:latest
+    ports:
+      - "7687:7687"
+      - "7444:7444"
+
+  vector:
+    image: timberio/vector:0.42.0-alpine
+    volumes:
+      - ./vector/ocsf-normalizer.toml:/etc/vector/vector.toml:ro
+    ports:
+      - "9000:9000"
+    depends_on:
+      - redpanda
+
+  irongraph-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      IRONGRAPH_BIND: "0.0.0.0:8080"
+      IRONGRAPH_CONTRACTS_DIR: "/app/contracts"
+      # Point to your organization's self-hosted SGLang inference endpoints:
+      SGLANG_VERDICT_URL: "${SGLANG_VERDICT_URL:-http://host.docker.internal:30000}"
+      SGLANG_VERDICT_MODEL: "${SGLANG_VERDICT_MODEL:-inkling-2-mini-secgraph-v2.1}"
+      SGLANG_SUMMARIZER_URL: "${SGLANG_SUMMARIZER_URL:-http://host.docker.internal:30001}"
+      IRONGRAPH_SHADOW_MODE: "${IRONGRAPH_SHADOW_MODE:-true}"
+    ports:
+      - "8080:8080"
+    depends_on:
+      - redpanda
+      - redis
+      - memgraph

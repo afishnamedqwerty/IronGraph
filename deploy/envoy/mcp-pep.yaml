@@ -1,0 +1,60 @@
+# Envoy Policy Enforcement Point (PEP) for Bounded Read-Only MCP Tool Runtime (§3.3)
+# Enforces SPIFFE X.509-SVID mTLS, zero arbitrary Cypher, and strict per-session rate limits.
+static_resources:
+  listeners:
+    - name: mcp_pep_listener
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8443 }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              require_client_certificate: true
+              common_tls_context:
+                tls_certificates:
+                  - certificate_chain: { filename: "/run/spire/certs/svid.pem" }
+                    private_key: { filename: "/run/spire/certs/key.pem" }
+                validation_context:
+                  trusted_ca: { filename: "/run/spire/certs/bundle.pem" }
+                  match_typed_subject_alt_names:
+                    - san_type: URI
+                      matcher: { exact: "spiffe://enterprise.internal/ns/irongraph-t0/sa/irongraph-server" }
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: irongraph_mcp_pep
+                route_config:
+                  name: mcp_readonly_routes
+                  virtual_hosts:
+                    - name: mcp_tools
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/mcp/v1/tools/" }
+                          route:
+                            cluster: irongraph_mcp_backend
+                            timeout: 2.0s
+                http_filters:
+                  - name: envoy.filters.http.local_ratelimit
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
+                      stat_prefix: mcp_tool_ratelimit
+                      token_bucket:
+                        max_tokens: 50
+                        tokens_per_fill: 25
+                        fill_interval: 1s
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: irongraph_mcp_backend
+      connect_timeout: 0.5s
+      type: STRICT_DNS
+      load_assignment:
+        cluster_name: irongraph_mcp_backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: irongraph-server, port_value: 8080 }

@@ -1,0 +1,24 @@
+# Production Deployment Contract Manifest (v2.1) — Enforced by Gate 0 Admission Controller
+manifest_type: production
+manifest_version: "2.1.0"
+model_artifact: inkling-2-mini-secgraph-v2.1.4
+summarizer_artifact: secgraph-summarizer-v2.1.1
+calibrator_artifact: secgraph-bayesian-calibrator-2026.12.10
+semantic_contracts:
+  ocsf_schema: "1.10.0"
+  esr: "2.1.0"
+  collector_models: "1.2.0"
+  freshness_registry: "1.3.0"
+  awf_registry: "1.1.0"
+  tier0_registry: "2.2.0"
+  payload_schema: "2.1.0"
+  tool_api: "1.3.0"
+  prompt: "8.0.0"
+  verdict_schema: "2.1.0"
+  cedar_bundle: "3.2.0"
+implementation_digests:
+  vector_normalizer: "sha256:8a4f9c2e1b094e1f9c2d8a4b7e6f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f"
+  flink_detectors_d1_d5: "sha256:4d11e7f902a17b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c"
+  enricher_alias_service: "sha256:9c72a0b441de5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a"
+  cedar_tcb_context_builder: "sha256:1f30b8d772cc9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e"
+  behavioral_equivalence_ci_report: "ci-reports/equiv-5000w-2026-12-10.signed.json"

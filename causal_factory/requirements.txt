@@ -1,0 +1,7 @@
+# Core dependencies for WORLDSIM Causal Dataset Factory (Tiers 1–5 + QA Gates G1–G9)
+numpy>=1.24.0
+pyyaml>=6.0
+
+# Optional: Thinking Machines Tinker SDK for live cloud LoRA SFT + GRPO training
+# (Not required when running 07_finetune_tinker.py --dry-run)
+# tinker>=0.1.0

@@ -1,0 +1,30 @@
+[package]
+name = "irongraph-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
+hex.workspace = true
+irongraph-calibrator.workspace = true
+irongraph-cedar.workspace = true
+irongraph-contracts.workspace = true
+irongraph-detectors.workspace = true
+irongraph-enricher.workspace = true
+irongraph-graph.workspace = true
+irongraph-mcp.workspace = true
+irongraph-sglang.workspace = true
+irongraph-telemetry.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

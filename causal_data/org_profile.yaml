@@ -1,0 +1,29 @@
+archetype: frontier_tech_enterprise
+headcount_scale: 120
+dept_depth: 3
+group_nesting_depth: 3
+oauth_grants_per_user: 1.4
+vendor_integrations: 8
+ci_repos: 18
+cloud_roles: 16
+snowflake_roles: 6
+mcp_agents: 8
+motif_planting_rate: 0.45
+pre_window_legacy_edge_fraction: 0.45
+legitimate_ticket_rate: 0.78
+target_tre_baseline: 0.14
+empirical_class_mix:
+  TRUE_POSITIVE: 0.25
+  BENIGN_POSITIVE: 0.45
+  FALSE_POSITIVE: 0.3
+active_domains:
+- okta
+- google_workspace
+- aws_iam
+- github_enterprise
+- snowflake
+- mcp_gateway
+- helpdesk_itsm
+org_profile_name: frontier_demo
+fitted_at_utc: '2026-12-10T17:44:03.542671+00:00'
+onboarding_sources: []

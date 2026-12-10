@@ -1,0 +1,51 @@
+archetype: frontier_tech_enterprise
+headcount_scale: 30
+dept_depth: 3
+group_nesting_depth: 3
+oauth_grants_per_user: 0.5
+vendor_integrations: 2
+ci_repos: 4
+cloud_roles: 4
+snowflake_roles: 6
+mcp_agents: 1
+motif_planting_rate: 0.45
+pre_window_legacy_edge_fraction: 0.45
+legitimate_ticket_rate: 0.75
+target_tre_baseline: 0.14
+empirical_class_mix:
+  TRUE_POSITIVE: 0.25
+  BENIGN_POSITIVE: 0.5
+  FALSE_POSITIVE: 0.25
+active_domains:
+- aws_iam
+- github_enterprise
+- google_workspace
+- helpdesk_itsm
+- mcp_gateway
+- okta
+- snowflake
+org_profile_name: acme_enterprise
+fitted_at_utc: '2026-12-10T17:44:23.093652+00:00'
+onboarding_sources:
+- type: org_opengraph_export
+  nodes_analyzed: 7
+  edges_analyzed: 3
+- type: org_tier1_ir_history
+  records_analyzed: 4
+  pii_lines_scrubbed: 1
+- type: worldsim_drift_calibration
+  sources_calibrated:
+  - github_enterprise
+  - google_workspace
+  - mcp_gateway
+  - okta
+empirical_source_lag_p50_s:
+  okta: 45.0
+  google_workspace: 610.0
+  github_enterprise: 44.0
+  mcp_gateway: 19.0
+empirical_source_lag_p95_s:
+  okta: 51.3
+  google_workspace: 610.0
+  github_enterprise: 44.0
+  mcp_gateway: 19.0

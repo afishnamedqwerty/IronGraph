@@ -1,0 +1,93 @@
+# Collector Models Contract v1.2.0
+version: "1.2.0"
+collectors:
+  - collector_id: "okta_openhound"
+    source: "okta"
+    domain: "idp"
+    poll_interval_seconds: 300
+    freshness_bound_seconds: 300
+    canary_sla_seconds: 420
+    emitted_edge_kinds: ["MEMBER_OF", "HAS_OAUTH_SCOPE", "OWNS_OAUTH_APP", "CAN_CONSENT_APP", "CAN_SSO_RECOVER"]
+    target_node_kinds: ["IDPUser", "IDPGroup", "OAuthApp", "OAuthGrant", "RecoveryChannel"]
+    required_scopes: ["okta.users.read", "okta.groups.read", "okta.apps.read", "okta.logs.read", "okta.policies.read"]
+    reconciliation_diff_tolerance: 5
+  - collector_id: "azurehound_entra"
+    source: "entra_id"
+    domain: "idp"
+    poll_interval_seconds: 300
+    freshness_bound_seconds: 600
+    canary_sla_seconds: 720
+    emitted_edge_kinds: ["MEMBER_OF", "HAS_OAUTH_SCOPE", "OWNS_OAUTH_APP", "CAN_SSO_RECOVER"]
+    target_node_kinds: ["IDPUser", "IDPGroup", "AzureServicePrincipal", "OAuthGrant"]
+    required_scopes: ["Directory.Read.All", "AuditLog.Read.All", "Application.Read.All"]
+    reconciliation_diff_tolerance: 10
+  - collector_id: "google_workspace_custom"
+    source: "google_workspace"
+    domain: "saas_mail"
+    poll_interval_seconds: 900
+    freshness_bound_seconds: 5400
+    canary_sla_seconds: 5700
+    emitted_edge_kinds: ["HAS_OAUTH_SCOPE", "CAN_SSO_RECOVER", "MEMBER_OF"]
+    target_node_kinds: ["IDPUser", "OAuthApp", "OAuthGrant", "DelegatedMailbox", "WorkspaceGroup"]
+    required_scopes: ["admin.directory.user.readonly", "admin.reports.audit.readonly", "admin.directory.group.readonly"]
+    reconciliation_diff_tolerance: 5
+  - collector_id: "aws_iam_esr"
+    source: "aws_iam"
+    domain: "cloud_iam"
+    poll_interval_seconds: 300
+    freshness_bound_seconds: 600
+    canary_sla_seconds: 720
+    emitted_edge_kinds: ["CAN_ASSUME_ROLE", "CAN_PASS_ROLE", "CAN_WRITE_IAC_STATE", "CAN_DECRYPT_SECRET", "FEDERATES_FROM_OIDC"]
+    target_node_kinds: ["AWSRole", "AWSPolicy", "KMSKey", "IaCStateBucket"]
+    required_scopes: ["iam:GetAccountAuthorizationDetails", "kms:ListKeys", "s3:GetBucketPolicy"]
+    reconciliation_diff_tolerance: 10
+  - collector_id: "gcp_iam_esr"
+    source: "gcp_iam"
+    domain: "cloud_iam"
+    poll_interval_seconds: 300
+    freshness_bound_seconds: 600
+    canary_sla_seconds: 720
+    emitted_edge_kinds: ["CAN_ASSUME_ROLE", "CAN_WRITE_IAC_STATE", "CAN_DECRYPT_SECRET", "FEDERATES_FROM_OIDC"]
+    target_node_kinds: ["GCPServiceAccount", "KMSKey", "IaCStateBucket"]
+    required_scopes: ["cloudasset.assets.listIamPolicy", "iam.serviceAccounts.list"]
+    reconciliation_diff_tolerance: 10
+  - collector_id: "github_openhound"
+    source: "github_enterprise"
+    domain: "cicd"
+    poll_interval_seconds: 300
+    freshness_bound_seconds: 600
+    canary_sla_seconds: 720
+    emitted_edge_kinds: ["CAN_APPROVE_PR", "CAN_MODIFY_WORKFLOW", "WRITES_SECRETS", "RUNS_AS_CLOUD_ROLE"]
+    target_node_kinds: ["GHOrg", "GHRepo", "GHWorkflow", "GHOrgSecret", "DeployKey", "BuildRunner"]
+    required_scopes: ["read:org", "repo", "admin:org_hook"]
+    reconciliation_diff_tolerance: 5
+  - collector_id: "snowflake_esr"
+    source: "snowflake"
+    domain: "data_warehouse"
+    poll_interval_seconds: 600
+    freshness_bound_seconds: 1200
+    canary_sla_seconds: 1500
+    emitted_edge_kinds: ["GRANTED_ROLE", "CAN_EXPORT_STAGE", "READS_PII_TABLE"]
+    target_node_kinds: ["SnowflakeRole", "SnowflakeUser", "ExternalStage", "PIITable"]
+    required_scopes: ["ACCOUNT_USAGE_VIEWER"]
+    reconciliation_diff_tolerance: 5
+  - collector_id: "mcp_gateway_cdc"
+    source: "mcp_gateway"
+    domain: "ai_mcp"
+    poll_interval_seconds: 60
+    freshness_bound_seconds: 180
+    canary_sla_seconds: 240
+    emitted_edge_kinds: ["INVOKES_MCP_TOOL", "INHERITS_DELEGATED_SCOPE", "WRITES_RAG_CORPUS", "CAN_MODIFY_SYSTEM_PROMPT"]
+    target_node_kinds: ["LLMAgent", "MCPServer", "MCPTool", "ModelEndpoint", "VectorStore"]
+    required_scopes: ["mcp.registry.read", "envoy.pep.policy.read"]
+    reconciliation_diff_tolerance: 2
+  - collector_id: "helpdesk_itsm_esr"
+    source: "helpdesk_itsm"
+    domain: "helpdesk"
+    poll_interval_seconds: 300
+    freshness_bound_seconds: 600
+    canary_sla_seconds: 720
+    emitted_edge_kinds: ["CAN_SSO_RECOVER", "HAS_OAUTH_SCOPE"]
+    target_node_kinds: ["HelpDeskProvider", "VendorIntegration", "VendorTokenStore", "IDPUser"]
+    required_scopes: ["itsm.tickets.read", "itsm.reset_authority.read"]
+    reconciliation_diff_tolerance: 3

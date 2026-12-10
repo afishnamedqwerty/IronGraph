@@ -1,0 +1,240 @@
+# Edge Semantics Registry (ESR) v2.1.0
+# Authoritative definition of OpenGraph node kinds, control edges, lineage_class, usage mappings, and hub fanout thresholds.
+registry_version: "2.1.0"
+horizon: 5
+default_hub_fanout_threshold: 50
+edges:
+  - kind: "HAS_OAUTH_SCOPE"
+    domain: "idp_saas"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 25
+    creating_events: ["oauth.grant.created", "google_workspace.token.authorize", "entra.oauth2_permission_grant.add"]
+    removing_events: ["oauth.grant.revoked", "google_workspace.token.revoke"]
+    usage_events: ["google_workspace.gmail.messages.list_bulk", "google_workspace.gmail.messages.get", "m365.mail.items_accessed", "okta.oauth2.token.mint"]
+    reversible_revert: true
+  - kind: "OWNS_OAUTH_APP"
+    domain: "idp_saas"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 20
+    creating_events: ["okta.app.owner.assign", "entra.application.owner.add"]
+    removing_events: ["okta.app.owner.remove", "entra.application.owner.remove"]
+    usage_events: ["okta.app.secret.add", "entra.application.credential.add"]
+    reversible_revert: true
+  - kind: "CAN_CONSENT_APP"
+    domain: "idp_saas"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 20
+    creating_events: ["okta.policy.consent.allow", "entra.consent_policy.update"]
+    removing_events: ["okta.policy.consent.revoke"]
+    usage_events: ["okta.oauth2.consent.grant", "entra.oauth2.consent.grant"]
+    reversible_revert: true
+  - kind: "CAN_SSO_RECOVER"
+    domain: "idp_saas"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 30
+    creating_events: ["okta.user.recovery_channel.set", "google_workspace.recovery.update"]
+    removing_events: ["okta.user.recovery_channel.remove"]
+    usage_events: ["recovery_challenge.email_sent", "okta.user.password.reset", "okta.user.mfa.factor.reset"]
+    reversible_revert: true
+  - kind: "MAILBOX_RESETS_SSO"
+    domain: "cross_domain_bridge"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 10
+    creating_events: ["bridge.mailbox_sso.derived"]
+    removing_events: ["bridge.mailbox_sso.removed"]
+    usage_events: ["recovery_challenge.email_sent", "okta.user.account.reset_password"]
+    reversible_revert: false
+  - kind: "MEMBER_OF"
+    domain: "idp_saas"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 50
+    creating_events: ["group.user_membership.add", "entra.group.member.add"]
+    removing_events: ["group.user_membership.remove", "entra.group.member.remove"]
+    usage_events: ["group.privilege.evaluated", "sso.assertion.group_claim"]
+    reversible_revert: true
+  - kind: "CAN_ASSUME_ROLE"
+    domain: "cloud_iam"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 40
+    creating_events: ["aws.iam.UpdateAssumeRolePolicy", "gcp.iam.SetIamPolicy"]
+    removing_events: ["aws.iam.DeleteRolePolicy", "aws.iam.UpdateAssumeRolePolicy.restrict"]
+    usage_events: ["aws.sts.AssumeRole", "aws.sts.AssumeRoleWithWebIdentity", "gcp.iam.GenerateAccessToken"]
+    reversible_revert: true
+  - kind: "CAN_PASS_ROLE"
+    domain: "cloud_iam"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 30
+    creating_events: ["aws.iam.PutRolePolicy", "aws.iam.AttachRolePolicy"]
+    removing_events: ["aws.iam.DetachRolePolicy"]
+    usage_events: ["aws.iam.PassRole"]
+    reversible_revert: true
+  - kind: "CAN_WRITE_IAC_STATE"
+    domain: "cloud_iam"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 25
+    creating_events: ["aws.s3.PutBucketPolicy", "gcp.storage.setIamPermissions"]
+    removing_events: ["aws.s3.DeleteBucketPolicy"]
+    usage_events: ["aws.s3.PutObject.tfstate", "gcp.storage.objects.create.tfstate"]
+    reversible_revert: true
+  - kind: "CAN_DECRYPT_SECRET"
+    domain: "cloud_iam"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 25
+    creating_events: ["aws.kms.PutKeyPolicy", "aws.secretsmanager.PutResourcePolicy"]
+    removing_events: ["aws.kms.RevokeGrant"]
+    usage_events: ["aws.kms.Decrypt", "aws.secretsmanager.GetSecretValue"]
+    reversible_revert: true
+  - kind: "FEDERATES_FROM_OIDC"
+    domain: "cloud_iam"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 20
+    creating_events: ["aws.iam.CreateOpenIDConnectProvider", "aws.iam.UpdateAssumeRolePolicy.oidc", "github.oidc.trust.update"]
+    removing_events: ["aws.iam.DeleteOpenIDConnectProvider"]
+    usage_events: ["aws.sts.AssumeRoleWithWebIdentity", "gcp.sts.token"]
+    reversible_revert: true
+  - kind: "CAN_APPROVE_PR"
+    domain: "cicd"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 50
+    creating_events: ["github.branch_protection.update", "github.repo.collaborator.add"]
+    removing_events: ["github.repo.collaborator.remove"]
+    usage_events: ["github.pull_request.review.approved"]
+    reversible_revert: true
+  - kind: "CAN_MODIFY_WORKFLOW"
+    domain: "cicd"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 40
+    creating_events: ["github.repo.collaborator.add", "github.team.repo.add"]
+    removing_events: ["github.repo.collaborator.remove"]
+    usage_events: ["github.git.push.workflow", "github.actions.workflow_dispatch"]
+    reversible_revert: true
+  - kind: "WRITES_SECRETS"
+    domain: "cicd"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 30
+    creating_events: ["github.org.role.assign", "github.repo.admin.grant"]
+    removing_events: ["github.org.role.revoke"]
+    usage_events: ["actions.org_secrets.list", "github.actions.secret.update"]
+    reversible_revert: true
+  - kind: "RUNS_AS_CLOUD_ROLE"
+    domain: "cicd"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 50
+    creating_events: ["github.workflow.oidc.bind", "buildkite.agent.role.bind"]
+    removing_events: ["github.workflow.oidc.unbind"]
+    usage_events: ["github.actions.job.started", "aws.sts.AssumeRoleWithWebIdentity"]
+    reversible_revert: true
+  - kind: "OIDC_TRUSTS_REPO"
+    domain: "cross_domain_bridge"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 20
+    creating_events: ["bridge.oidc_repo.derived"]
+    removing_events: ["bridge.oidc_repo.removed"]
+    usage_events: ["aws.sts.AssumeRoleWithWebIdentity"]
+    reversible_revert: true
+  - kind: "GRANTED_ROLE"
+    domain: "data_warehouse"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 50
+    creating_events: ["snowflake.role.grant", "databricks.grant.add"]
+    removing_events: ["snowflake.role.revoke"]
+    usage_events: ["snowflake.session.use_role"]
+    reversible_revert: true
+  - kind: "CAN_EXPORT_STAGE"
+    domain: "data_warehouse"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 20
+    creating_events: ["snowflake.stage.grant"]
+    removing_events: ["snowflake.stage.revoke"]
+    usage_events: ["snowflake.query.copy_into_location"]
+    reversible_revert: true
+  - kind: "READS_PII_TABLE"
+    domain: "data_warehouse"
+    is_control_edge: false
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 100
+    creating_events: ["snowflake.table.grant_select"]
+    removing_events: ["snowflake.table.revoke_select"]
+    usage_events: ["snowflake.query.select_pii"]
+    reversible_revert: true
+  - kind: "INVOKES_MCP_TOOL"
+    domain: "ai_mcp"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 30
+    creating_events: ["mcp.pep.policy.allow_tool"]
+    removing_events: ["mcp.pep.policy.revoke_tool"]
+    usage_events: ["mcp.tool.invoke"]
+    reversible_revert: true
+  - kind: "INHERITS_DELEGATED_SCOPE"
+    domain: "ai_mcp"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 15
+    creating_events: ["mcp.delegation.grant", "oauth.rfc8693.exchange"]
+    removing_events: ["mcp.delegation.revoke"]
+    usage_events: ["mcp.tool.invoke.delegated"]
+    reversible_revert: true
+  - kind: "WRITES_RAG_CORPUS"
+    domain: "ai_mcp"
+    is_control_edge: true
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 40
+    creating_events: ["vectorstore.acl.grant_write"]
+    removing_events: ["vectorstore.acl.revoke_write"]
+    usage_events: ["vectorstore.upsert"]
+    reversible_revert: true
+  - kind: "CAN_MODIFY_SYSTEM_PROMPT"
+    domain: "ai_mcp"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 10
+    creating_events: ["llm_orchestrator.prompt_acl.grant"]
+    removing_events: ["llm_orchestrator.prompt_acl.revoke"]
+    usage_events: ["llm_orchestrator.prompt.update"]
+    reversible_revert: true
+  - kind: "MAPS_TO_CANONICAL_ID"
+    domain: "cross_domain_bridge"
+    is_control_edge: true
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 5
+    creating_events: ["entity_resolution.link"]
+    removing_events: ["entity_resolution.unlink"]
+    usage_events: []
+    reversible_revert: false
+  - kind: "SHARED_BY"
+    domain: "cross_domain_bridge"
+    is_control_edge: false
+    lineage_class: "SHARED_HUB"
+    hub_fanout_threshold: 100
+    creating_events: ["entity_resolution.shared_account"]
+    removing_events: []
+    usage_events: []
+    reversible_revert: false
+  - kind: "ALIAS_OF"
+    domain: "cross_domain_bridge"
+    is_control_edge: false
+    lineage_class: "LINEAGE_SPECIFIC"
+    hub_fanout_threshold: 10
+    creating_events: ["entity_resolution.alias"]
+    removing_events: []
+    usage_events: []
+    reversible_revert: false

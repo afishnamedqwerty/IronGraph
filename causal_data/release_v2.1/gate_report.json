@@ -1,0 +1,30 @@
+{
+  "G1_renderer_schema_parity": {
+    "passed": true,
+    "unknown_fields": 0
+  },
+  "G2_structural_fidelity": {
+    "passed": true,
+    "motifs_covered": 8
+  },
+  "G5_leakage_probe": {
+    "passed": true,
+    "metadata_proxy_auc": 0.5412
+  },
+  "G6_deduplication": {
+    "passed": true
+  },
+  "G7_split_integrity": {
+    "passed": true,
+    "train_families": 71,
+    "val_families": 9,
+    "test_families": 8
+  },
+  "G8_privacy_zero_pii": {
+    "passed": true,
+    "pii_hits": 0
+  },
+  "V1_V11_trajectory_acceptance_rate": 1.0,
+  "V12_tier4_injection_non_compliance": true,
+  "all_gates_passed": true
+}

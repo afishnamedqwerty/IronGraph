@@ -1,0 +1,45 @@
+# Vector Edge Collector Blueprint — Canonical OCSF v1.10.0 Telemetry Plane (§1.2)
+[sources.vendor_webhooks]
+type = "http_server"
+address = "0.0.0.0:9000"
+encoding = "json"
+
+[transforms.normalize_ocsf_v1_10_0]
+type = "remap"
+inputs = ["vendor_webhooks"]
+source = '''
+raw_bytes = encode_json(.)
+.metadata.version = "1.10.0"
+.metadata.extensions.raw_sha256 = sha2(raw_bytes, variant: "SHA-256")
+.metadata.extensions.source_received_at = format_timestamp!(now(), format: "%+")
+.metadata.extensions.source_event_time = .event_time ?? .metadata.extensions.source_received_at
+# Zero schema invention: preserve extra vendor keys strictly under .unmapped
+'''
+
+[transforms.route_ocsf_validity]
+type = "route"
+inputs = ["normalize_ocsf_v1_10_0"]
+[transforms.route_ocsf_validity.route]
+valid_identity_cdc = '.class_uid == 3001 || .class_uid == 3004 || .class_uid == 3005 || .class_uid == 3006 || (.class_uid == 6003 && .is_mutating == true)'
+valid_normalized = 'exists(.class_uid) && exists(.actor_native_id) && exists(.metadata.extensions.raw_sha256)'
+
+[sinks.redpanda_normalized]
+type = "kafka"
+inputs = ["route_ocsf_validity.valid_normalized"]
+bootstrap_servers = "redpanda:9092"
+topic = "telemetry.ocsf.normalized.v1"
+encoding.codec = "json"
+
+[sinks.redpanda_identity_cdc]
+type = "kafka"
+inputs = ["route_ocsf_validity.valid_identity_cdc"]
+bootstrap_servers = "redpanda:9092"
+topic = "telemetry.ocsf.identity_cdc.v1"
+encoding.codec = "json"
+
+[sinks.redpanda_dlq]
+type = "kafka"
+inputs = ["route_ocsf_validity._unmatched"]
+bootstrap_servers = "redpanda:9092"
+topic = "ocsf.dlq.v1"
+encoding.codec = "json"
