@@ -33,59 +33,94 @@ impl D4IntegrityDetector {
         let mut findings = Vec::new();
         let now = Utc::now();
 
-        // 1. Freshness bound violation & DLQ/null-rate spikes
-        for stat in pipeline_stats {
-            let bound = graph.freshness.bound_for(&stat.source);
-            let spec = graph.freshness.sources.get(&stat.source);
+        // 1. Freshness bound violations across ALL configured sources (including silent ones) & DLQ/null spikes
+        let stats_by_source: HashMap<&str, &SourcePipelineStats> = pipeline_stats
+            .iter()
+            .map(|s| (s.source.as_str(), s))
+            .collect();
+        let mut all_sources: Vec<String> = graph.freshness.sources.keys().cloned().collect();
+        for s in stats_by_source.keys() {
+            if !all_sources.iter().any(|x| x == s) {
+                all_sources.push((*s).to_string());
+            }
+        }
+        all_sources.sort();
+
+        for source in all_sources {
+            let bound = graph.freshness.bound_for(&source);
+            let spec = graph.freshness.sources.get(&source);
             let dlq_thresh = spec.map(|s| s.dlq_rate_threshold).unwrap_or(0.01);
             let null_thresh = spec.map(|s| s.null_rate_threshold).unwrap_or(0.05);
 
-            let live_lag = graph
-                .source_freshness_state(&stat.source)
-                .map(|s| s.current_lag_s)
-                .unwrap_or(stat.max_observed_lag_s);
+            let live_state = graph.source_freshness_state(&source);
+            let live_lag = live_state.map(|s| s.current_lag_s).unwrap_or(0);
+            let poll_age_s = live_state
+                .map(|s| (now - s.last_poll_at).num_seconds().max(0) as u64)
+                .unwrap_or(0);
+            let observed_stat_lag = stats_by_source
+                .get(source.as_str())
+                .map(|s| s.max_observed_lag_s)
+                .unwrap_or(0);
+            let effective_lag = live_lag.max(observed_stat_lag).max(poll_age_s);
 
-            if live_lag > bound {
+            if effective_lag > bound {
                 let f = Self::make_d4_finding(
-                    &stat.source,
+                    &source,
                     "FRESHNESS_BREACH",
-                    format!("Source '{}' lag {}s exceeded bound {}s", stat.source, live_lag, bound),
+                    format!(
+                        "Source '{}' effective lag {}s exceeded bound {}s",
+                        source, effective_lag, bound
+                    ),
                 );
                 graph.update_source_freshness(
-                    &stat.source,
-                    live_lag,
+                    &source,
+                    effective_lag,
                     vec![f.finding_id.clone()],
                     false,
                 );
                 findings.push(f);
             }
 
-            if stat.total_events >= 10 && stat.dlq_rate() > dlq_thresh {
-                let f = Self::make_d4_finding(
-                    &stat.source,
-                    "DLQ_SPIKE",
-                    format!(
-                        "Source '{}' DLQ rate {:.3} exceeded threshold {:.3}",
-                        stat.source,
-                        stat.dlq_rate(),
-                        dlq_thresh
-                    ),
-                );
-                findings.push(f);
-            }
+            if let Some(stat) = stats_by_source.get(source.as_str()) {
+                if stat.total_events >= 10 && stat.dlq_rate() > dlq_thresh {
+                    let f = Self::make_d4_finding(
+                        &source,
+                        "DLQ_SPIKE",
+                        format!(
+                            "Source '{}' DLQ rate {:.3} exceeded threshold {:.3}",
+                            source,
+                            stat.dlq_rate(),
+                            dlq_thresh
+                        ),
+                    );
+                    graph.update_source_freshness(
+                        &source,
+                        effective_lag,
+                        vec![f.finding_id.clone()],
+                        false,
+                    );
+                    findings.push(f);
+                }
 
-            if stat.total_events >= 10 && stat.null_rate() > null_thresh {
-                let f = Self::make_d4_finding(
-                    &stat.source,
-                    "DLQ_SPIKE",
-                    format!(
-                        "Source '{}' parser null rate {:.3} exceeded threshold {:.3}",
-                        stat.source,
-                        stat.null_rate(),
-                        null_thresh
-                    ),
-                );
-                findings.push(f);
+                if stat.total_events >= 10 && stat.null_rate() > null_thresh {
+                    let f = Self::make_d4_finding(
+                        &source,
+                        "DLQ_SPIKE",
+                        format!(
+                            "Source '{}' parser null rate {:.3} exceeded threshold {:.3}",
+                            source,
+                            stat.null_rate(),
+                            null_thresh
+                        ),
+                    );
+                    graph.update_source_freshness(
+                        &source,
+                        effective_lag,
+                        vec![f.finding_id.clone()],
+                        false,
+                    );
+                    findings.push(f);
+                }
             }
         }
 
@@ -103,12 +138,7 @@ impl D4IntegrityDetector {
                 .source_freshness_state(&canary.source)
                 .map(|s| s.current_lag_s)
                 .unwrap_or(canary.sla_seconds + 1);
-            graph.update_source_freshness(
-                &canary.source,
-                lag,
-                vec![f.finding_id.clone()],
-                true,
-            );
+            graph.update_source_freshness(&canary.source, lag, vec![f.finding_id.clone()], true);
             findings.push(f);
         }
 
@@ -139,7 +169,13 @@ impl D4IntegrityDetector {
                 }
 
                 for expected_kind in &model.emitted_edge_kinds {
-                    if rec.edge_counts_by_kind.get(expected_kind).copied().unwrap_or(1) == 0 {
+                    if rec
+                        .edge_counts_by_kind
+                        .get(expected_kind)
+                        .copied()
+                        .unwrap_or(1)
+                        == 0
+                    {
                         let f = Self::make_d4_finding(
                             &rec.source,
                             "PERMISSION_DRIFT",
@@ -198,6 +234,7 @@ impl D4IntegrityDetector {
                 version: "1.10.0".to_string(),
                 uid,
                 source: source.to_string(),
+                source_account_id: None,
                 profiles: Vec::new(),
                 extensions: OcsfMetadataExtensions {
                     raw_sha256: "d4_synthetic_integrity_event".to_string(),

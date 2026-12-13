@@ -103,12 +103,24 @@ impl SglangTriageOrchestrator {
         let mut content_chars = 0usize;
         let mut last_reasoning_narrative: Option<String> = None;
 
-        // Orient phase: up to `max_tool_calls` bounded read-only MCP tool turns
+        // Orient phase: up to `max_tool_calls` bounded read-only MCP tool turns within one total deadline
         let max_turns = policy.max_tool_calls + 1;
+        let total_deadline_ms = self.client.config().request_timeout_ms.max(4800);
         let mut candidate_json: Option<String> = None;
         let mut static_fsm_enforced = false;
 
         for turn in 0..max_turns {
+            if start.elapsed().as_millis() as u64 >= total_deadline_ms {
+                return self.fail_closed(
+                    bundle,
+                    &mcp_runtime,
+                    start.elapsed().as_millis() as u64,
+                    total_prompt_tokens,
+                    total_cached_tokens,
+                    total_completion_tokens,
+                    format!("ooda_total_deadline_exceeded_{total_deadline_ms}ms"),
+                );
+            }
             let remaining_tools = policy.max_tool_calls.saturating_sub(mcp_runtime.calls_made);
             let is_final_act_turn = remaining_tools == 0 || turn == max_turns - 1;
 
@@ -168,15 +180,17 @@ impl SglangTriageOrchestrator {
                 if !calls.is_empty() && !is_final_act_turn {
                     messages.push(resp.message.clone());
                     for tc in calls {
-                        let parsed_args: Value =
-                            serde_json::from_str(&tc.function.arguments).unwrap_or_else(|_| Value::Object(Default::default()));
+                        let parsed_args: Value = serde_json::from_str(&tc.function.arguments)
+                            .unwrap_or_else(|_| Value::Object(Default::default()));
                         let tool_output = match mcp_runtime.invoke(
                             &tc.function.name,
                             &parsed_args,
                             &mut bundle.alias_map,
                             stores,
                         ) {
-                            Ok(val) => serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string()),
+                            Ok(val) => {
+                                serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string())
+                            }
                             Err(err) => serde_json::to_string(&serde_json::json!({
                                 "error": err.to_string(),
                                 "tool": tc.function.name
@@ -242,23 +256,9 @@ impl SglangTriageOrchestrator {
             }
         };
 
-        // Parse & run deterministic Post-Decode Static Schema + Positional Alias Bounds Check + Canonical Re-Hydration (§3.1)
-        let aliased_verdict: AliasedVerdict = match serde_json::from_str(&raw_json) {
-            Ok(v) => v,
-            Err(e) => {
-                return self.fail_closed(
-                    bundle,
-                    &mcp_runtime,
-                    start.elapsed().as_millis() as u64,
-                    total_prompt_tokens,
-                    total_cached_tokens,
-                    total_completion_tokens,
-                    format!("verdict_json_decode_error: {e}"),
-                );
-            }
-        };
-
-        let rehydrated = match aliased_verdict.validate_and_rehydrate(
+        // Run deterministic Raw JSON Static Schema Validation + Positional Alias Bounds Check + Canonical Re-Hydration (§3.1)
+        let rehydrated = match AliasedVerdict::parse_validate_and_rehydrate(
+            &raw_json,
             &bundle.payload.situation_uid,
             &self.verdict_schema,
             &bundle.alias_map,
@@ -269,7 +269,7 @@ impl SglangTriageOrchestrator {
                 tracing::error!(
                     situation_uid = %bundle.payload.situation_uid,
                     error = %e,
-                    "Post-decode alias bounds or schema gate rejected model verdict; failing closed"
+                    "Post-decode raw schema or alias bounds gate rejected model verdict; failing closed"
                 );
                 return self.fail_closed(
                     bundle,

@@ -85,9 +85,19 @@ impl EntityResolver {
         !self.awf.is_forbidden_join_key(key) && PERMITTED_CRYPTO_JOIN_KEYS.contains(&key)
     }
 
-    /// Resolves an OCSF event's actor (and optional target) to immutable canonical UUIDs.
+    fn scoped_native_key(source: &str, account: Option<&str>, native_id: &str) -> String {
+        match account {
+            Some(acct) if !acct.trim().is_empty() => format!("{source}:{acct}:{native_id}"),
+            _ => format!("{source}:{native_id}"),
+        }
+    }
+
+    /// Resolves an OCSF event's actor (and optional target) to immutable canonical UUIDs
+    /// using tenant/account-scoped keys to prevent cross-account fallback collisions.
     pub fn resolve_event(&self, event: &mut OcsfEvent) -> ResolutionOutcome {
-        let native_composite = format!("{}:{}", event.metadata.source, event.actor_native_id);
+        let acct = event.metadata.source_account_id.as_deref();
+        let native_composite =
+            Self::scoped_native_key(&event.metadata.source, acct, &event.actor_native_id);
         let is_shared = self.shared_principals.contains_key(&native_composite)
             || event.actor_kind == "SharedServiceAccount"
             || event.actor_kind == "BreakGlassAccount";
@@ -136,8 +146,9 @@ impl EntityResolver {
                         to_canonical_id: shared_id.clone(),
                         kind: AmbiguityEdgeKind::SharedBy,
                         resolution_confidence: 0.95,
-                        reason: "Shared/break-glass principal preserved via explicit SHARED_BY edge"
-                            .to_string(),
+                        reason:
+                            "Shared/break-glass principal preserved via explicit SHARED_BY edge"
+                                .to_string(),
                     });
                 }
             }
@@ -158,7 +169,10 @@ impl EntityResolver {
                     self.key_to_canonical.insert(ck.clone(), id.clone());
                 }
                 // If native_composite previously used a fallback ID, emit stitch repair
-                if let Some(prev) = self.native_to_canonical.insert(native_composite.clone(), id.clone()) {
+                if let Some(prev) = self
+                    .native_to_canonical
+                    .insert(native_composite.clone(), id.clone())
+                {
                     if prev != id {
                         let ev = EntityRepairEvent {
                             repair_id: format!("rep_{}", Uuid::new_v4().simple()),
@@ -208,14 +222,14 @@ impl EntityResolver {
 
         event.canonical_actor_uuid = Some(canonical_uuid.clone());
 
-        // Resolve target if present
+        // Resolve target using the identical tenant/account-scoped namespace as actor resolution
         if let Some(target_native) = &event.target_native_id {
-            let t_comp = format!("{}:{}", event.metadata.source, target_native);
+            let t_comp = Self::scoped_native_key(&event.metadata.source, acct, target_native);
             let t_id = self
                 .native_to_canonical
                 .get(&t_comp)
                 .map(|r| r.value().clone())
-                .unwrap_or_else(|| target_native.clone());
+                .unwrap_or(t_comp);
             event.target_canonical_id = Some(t_id);
         }
 

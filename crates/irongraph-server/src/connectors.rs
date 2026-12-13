@@ -124,7 +124,7 @@ impl SocSoarConnectorKind {
                     "https://schemas.openid.net/secevent/caep/event-type/session-revoked": {
                         "subject": {
                             "format": "opaque",
-                            "id": rec.enriched_payload.primary_event.actor_alias
+                            "id": rec.affected_principal_canonical_id
                         },
                         "event_timestamp": chrono::Utc::now().timestamp(),
                         "initiating_entity": "policy",

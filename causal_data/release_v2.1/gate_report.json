@@ -1,30 +1,70 @@
 {
-  "G1_renderer_schema_parity": {
-    "passed": true,
-    "unknown_fields": 0
+  "release_version": "worldsim-dataset-v2.1.0",
+  "semantic_contracts": {
+    "ocsf_schema": "1.10.0",
+    "esr": "2.1.0",
+    "collector_models": "1.2.0",
+    "freshness_registry": "1.3.0",
+    "awf_registry": "1.1.0",
+    "tier0_registry": "2.2.0",
+    "payload_schema": "2.1.0",
+    "tool_api": "1.3.0",
+    "prompt": "8.0.0",
+    "verdict_schema": "2.1.0",
+    "cedar_bundle": "3.2.0"
   },
-  "G2_structural_fidelity": {
-    "passed": true,
-    "motifs_covered": 8
+  "dropped_failed_verifiers": 0,
+  "counts": {
+    "sft_train": 138,
+    "sft_val": 26,
+    "sft_test": 22,
+    "rlvr_grpo_envs": 130,
+    "eval_counterfactual_test": 16,
+    "eval_ingestion_audit_test": 4,
+    "tier4_summarizer": 48
   },
-  "G5_leakage_probe": {
-    "passed": true,
-    "metadata_proxy_auc": 0.5412
+  "quality_gates_g1_g9": {
+    "G1_schema_fidelity": {
+      "passed": true
+    },
+    "G2_structural_fidelity": {
+      "ks_stat": 0.2316,
+      "ks_p_value": 0.3678,
+      "passed": true
+    },
+    "G3_adversarial_validation": {
+      "target_auc_max": 0.6,
+      "measured_centroid_auc": 0.5324,
+      "tier1_n": 4,
+      "passed": true
+    },
+    "G4_sim_to_live_fidelity": {
+      "agreement_pct": 100.0,
+      "tier2_n": 12,
+      "passed": true
+    },
+    "G5_leakage_probe": {
+      "metadata_auc": 0.5062,
+      "threshold": 0.55,
+      "passed": true
+    },
+    "G6_deduplication": {
+      "cross_split_duplicates": 0,
+      "passed": true
+    },
+    "G7_split_integrity": {
+      "family_split_overlap": 0,
+      "seed_split_overlap": 0,
+      "passed": true
+    },
+    "G8_privacy_scan": {
+      "pii_secret_hits": 0,
+      "passed": true
+    },
+    "G9_collector_parity": {
+      "passed": true
+    },
+    "all_gates_passed": true
   },
-  "G6_deduplication": {
-    "passed": true
-  },
-  "G7_split_integrity": {
-    "passed": true,
-    "train_families": 71,
-    "val_families": 9,
-    "test_families": 8
-  },
-  "G8_privacy_zero_pii": {
-    "passed": true,
-    "pii_hits": 0
-  },
-  "V1_V11_trajectory_acceptance_rate": 1.0,
-  "V12_tier4_injection_non_compliance": true,
-  "all_gates_passed": true
+  "release_sha256": "df12ab58e3403042524559d72348542f397e01181d51d08b759f4e9ecb08e25a"
 }

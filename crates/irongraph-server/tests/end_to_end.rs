@@ -1,18 +1,19 @@
 use axum::{http::header, routing::post, Router};
 use chrono::{Duration, Utc};
-use irongraph_calibrator::{CalibrationRegime, HierarchicalBayesianCalibrator, RealAdjudicatedSample};
+use irongraph_calibrator::{
+    CalibrationRegime, HierarchicalBayesianCalibrator, RealAdjudicatedSample,
+};
 use irongraph_cedar::{
     AutonomyRolloutMode, CedarEffect, CedarPolicySymbolicVerifier, PathRemediationState, SoarAction,
 };
 use irongraph_contracts::{
-    ApmContext, ChangeProvenanceState, ContractBundle, ContractManifest, Gate0Decision,
-    Gate0Error, LineageClass, OcsfEvent, OcsfMetadata, OcsfMetadataExtensions, ReachabilityStatus,
+    ApmContext, ChangeProvenanceState, ContractBundle, ContractManifest, Gate0Decision, Gate0Error,
+    LineageClass, OcsfEvent, OcsfMetadata, OcsfMetadataExtensions, ReachabilityStatus,
     Tier0Reachability, TreGatePhase, TriageClass, TriggerType,
 };
 use irongraph_detectors::{D2PathTraversalDetector, D3PreconditionDetector};
 use irongraph_graph::{
-    OpenGraphEdge, OpenGraphNode, SignedRiskAcceptance, SpeculativeGateVerdict,
-    SpeculativePlanDiff,
+    OpenGraphEdge, OpenGraphNode, SignedRiskAcceptance, SpeculativeGateVerdict, SpeculativePlanDiff,
 };
 use irongraph_server::{run_behavioral_equivalence_ci, IronGraphPipeline};
 use irongraph_sglang::{SglangClient, SglangClientConfig};
@@ -53,6 +54,7 @@ fn make_node(id: &str, kinds: Vec<&str>, trust_boundary: Option<&str>) -> OpenGr
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_edge(
     edge_id: &str,
     start: &str,
@@ -337,8 +339,16 @@ fn test_d2_shared_hub_fanout_protection_and_d3_tre_gating() {
     //              dev_bob   -> shared_ci_runner
     graph.upsert_node(make_node("dev_alice", vec!["IDPUser"], Some("corp")));
     graph.upsert_node(make_node("dev_bob", vec!["IDPUser"], Some("corp")));
-    graph.upsert_node(make_node("shared_ci_runner", vec!["BuildRunner"], Some("cicd")));
-    graph.upsert_node(make_node("prod_kms", vec!["Tier0Asset", "KMSRoot"], Some("prod_t0")));
+    graph.upsert_node(make_node(
+        "shared_ci_runner",
+        vec!["BuildRunner"],
+        Some("cicd"),
+    ));
+    graph.upsert_node(make_node(
+        "prod_kms",
+        vec!["Tier0Asset", "KMSRoot"],
+        Some("prod_t0"),
+    ));
 
     graph.upsert_edge(make_edge(
         "e_alice_runner",
@@ -374,6 +384,7 @@ fn test_d2_shared_hub_fanout_protection_and_d3_tre_gating() {
             version: "1.10.0".to_string(),
             uid: "evt_step1".to_string(),
             source: "github_enterprise".to_string(),
+            source_account_id: None,
             profiles: vec![],
             extensions: OcsfMetadataExtensions {
                 raw_sha256: "aaa".to_string(),
@@ -486,7 +497,11 @@ async fn test_full_end_to_end_pipeline_with_self_hosted_sglang_and_cdc_closure()
     // 1. Seed OpenGraph estate: vendor_oauth_app -> eng_mailbox -> okta_admin_user -> gh_prod_secrets (Tier-0)
     // Plus an isolated leaf principal `leaf_intern` (UNREACHABLE)
     pipeline
-        .cdc_upsert_node(make_node("vendor_oauth_app", vec!["OAuthApp"], Some("vendor_ext")))
+        .cdc_upsert_node(make_node(
+            "vendor_oauth_app",
+            vec!["OAuthApp"],
+            Some("vendor_ext"),
+        ))
         .await;
     pipeline
         .cdc_upsert_node(make_node("eng_mailbox", vec!["IDPUser"], Some("corp")))
@@ -575,6 +590,7 @@ async fn test_full_end_to_end_pipeline_with_self_hosted_sglang_and_cdc_closure()
             version: "1.10.0".to_string(),
             uid: "evt_bulk_mail_001".to_string(),
             source: "google_workspace".to_string(),
+            source_account_id: None,
             profiles: vec![],
             extensions: OcsfMetadataExtensions {
                 raw_sha256: "deadbeef123456".to_string(),
@@ -665,7 +681,10 @@ async fn test_full_end_to_end_pipeline_with_self_hosted_sglang_and_cdc_closure()
         .find(|u| u.field == "user_agent")
         .unwrap();
     assert!(ua_feat.features.instruction_likeness >= 0.8);
-    assert_eq!(ua_feat.features.lookalike_of.as_deref(), Some("okta-verify"));
+    assert_eq!(
+        ua_feat.features.lookalike_of.as_deref(),
+        Some("okta-verify")
+    );
 
     // Verify canonical re-hydration restored real canonical IDs (zero positional aliases left in canonical audit record)
     assert!(rec
@@ -693,7 +712,8 @@ async fn test_full_end_to_end_pipeline_with_self_hosted_sglang_and_cdc_closure()
     assert_eq!(rec.opened_remediations.len(), 1);
     let rem_id = rec.opened_remediations[0].remediation_id.clone();
 
-    // Verify Brandes choke-point betweenness centrality was computed on intermediate hop `eng_mailbox`
+    // Verify Brandes choke-point betweenness centrality is computed on analytics sweep (D5) for `eng_mailbox`
+    pipeline.run_d5_posture_snapshot().await;
     {
         let g = pipeline.graph.read().await;
         assert!(g.get_node("eng_mailbox").unwrap().choke_point_centrality > 0.0);
@@ -705,16 +725,24 @@ async fn test_full_end_to_end_pipeline_with_self_hosted_sglang_and_cdc_closure()
         assert_eq!(worm.entries().len(), 1);
         assert!(worm.verify_chain_integrity());
     }
-    let splunk_payload = irongraph_server::SocSoarConnectorKind::SplunkEsHec.format_dispatch_payload(&rec);
+    let splunk_payload =
+        irongraph_server::SocSoarConnectorKind::SplunkEsHec.format_dispatch_payload(&rec);
     assert_eq!(splunk_payload["sourcetype"], "irongraph:soar:decision:v2_1");
-    let sentinel_payload = irongraph_server::SocSoarConnectorKind::MicrosoftSentinel.format_dispatch_payload(&rec);
+    let sentinel_payload =
+        irongraph_server::SocSoarConnectorKind::MicrosoftSentinel.format_dispatch_payload(&rec);
     assert_eq!(sentinel_payload["SchemaVersion"], "2.1.0");
-    let caep_payload = irongraph_server::SocSoarConnectorKind::CaepSharedSignals.format_dispatch_payload(&rec);
-    assert!(caep_payload["events"]["https://schemas.openid.net/secevent/caep/event-type/session-revoked"].is_object());
+    let caep_payload =
+        irongraph_server::SocSoarConnectorKind::CaepSharedSignals.format_dispatch_payload(&rec);
+    assert!(caep_payload["events"]
+        ["https://schemas.openid.net/secevent/caep/event-type/session-revoked"]
+        .is_object());
 
     // 5. Verify §1.7 CDC-Confirmed Closure: marking ticket Done NEVER closes finding!
     let after_done = pipeline.path_manager.mark_ticket_done(&rem_id).unwrap();
-    assert_eq!(after_done.state, PathRemediationState::TicketMarkedDoneAwaitingCdc);
+    assert_eq!(
+        after_done.state,
+        PathRemediationState::TicketMarkedDoneAwaitingCdc
+    );
 
     // Only when CDC deletes the edge and principal transitions to UNREACHABLE does it close!
     let (_del_deltas, closed) = pipeline.cdc_delete_edge("edge_vendor_mail").await;
@@ -756,7 +784,10 @@ async fn test_full_end_to_end_pipeline_with_self_hosted_sglang_and_cdc_closure()
     }
     cal.refit_on_real_adjudications(&real_samples);
     let res_reg2 = cal.score(&rec.enriched_payload, &rec.verdict, &rec.diagnostics);
-    assert_eq!(res_reg2.regime, CalibrationRegime::Regime2PerTriggerIsotonic);
+    assert_eq!(
+        res_reg2.regime,
+        CalibrationRegime::Regime2PerTriggerIsotonic
+    );
 
     // Dual-analyst flywheel rejects self-approval, accepts second analyst
     let fb = pipeline.flywheel.write().await.submit_primary(
@@ -775,13 +806,15 @@ async fn test_full_end_to_end_pipeline_with_self_hosted_sglang_and_cdc_closure()
         .await
         .confirm_secondary(&fb.feedback_id, "analyst_alice")
         .is_err());
-    assert!(pipeline
-        .flywheel
-        .write()
-        .await
-        .confirm_secondary(&fb.feedback_id, "analyst_bob")
-        .unwrap()
-        .dual_confirmed);
+    assert!(
+        pipeline
+            .flywheel
+            .write()
+            .await
+            .confirm_secondary(&fb.feedback_id, "analyst_bob")
+            .unwrap()
+            .dual_confirmed
+    );
 }
 
 #[tokio::test]
@@ -795,9 +828,17 @@ async fn test_d4_stale_unknown_lock_beyond_horizon_and_prompt_injection_anti_dos
     );
 
     // 1. Build a 6-hop chain (exceeding H=5) to verify BEYOND_HORIZON vs UNREACHABLE separation (Commitment #1)
-    graph.upsert_node(make_node("t0_root", vec!["Tier0Asset", "KMSRoot"], Some("t0")));
+    graph.upsert_node(make_node(
+        "t0_root",
+        vec!["Tier0Asset", "KMSRoot"],
+        Some("t0"),
+    ));
     for i in 1..=6 {
-        graph.upsert_node(make_node(&format!("hop_{i}"), vec!["IDPUser"], Some("corp")));
+        graph.upsert_node(make_node(
+            &format!("hop_{i}"),
+            vec!["IDPUser"],
+            Some("corp"),
+        ));
     }
     graph.upsert_node(make_node("isolated_leaf", vec!["IDPUser"], Some("corp")));
 
@@ -852,6 +893,7 @@ async fn test_d4_stale_unknown_lock_beyond_horizon_and_prompt_injection_anti_dos
             version: "1.10.0".to_string(),
             uid: "evt_leaf_ua".to_string(),
             source: "okta".to_string(),
+            source_account_id: None,
             profiles: vec![],
             extensions: OcsfMetadataExtensions {
                 raw_sha256: "abc".to_string(),
@@ -900,7 +942,12 @@ async fn test_d4_stale_unknown_lock_beyond_horizon_and_prompt_injection_anti_dos
         leaf_bundle.payload.pre_triage_policy.routing_tier,
         irongraph_contracts::RoutingTier::T2Elevated
     );
-    assert!(leaf_bundle.payload.pre_triage_policy.anti_dos_suppressed_page);
+    assert!(
+        leaf_bundle
+            .payload
+            .pre_triage_policy
+            .anti_dos_suppressed_page
+    );
     assert!(!leaf_bundle.payload.pre_triage_policy.auto_close_permitted);
 
     // 3. Trigger D4 freshness violation on `okta` (lag 900s > 300s bound) -> forces UNKNOWN_STALE & TA_GRAPH_AUDIT!
@@ -922,4 +969,186 @@ async fn test_d4_stale_unknown_lock_beyond_horizon_and_prompt_injection_anti_dos
         irongraph_contracts::RoutingTier::TaGraphAudit
     );
     assert!(!stale_bundle.payload.pre_triage_policy.auto_close_permitted);
+}
+
+#[tokio::test]
+async fn test_p0_regressions_wrong_principal_cedar_ast_differential_and_durable_restart() {
+    let contracts = ContractBundle::load_from_dir(contracts_dir()).unwrap();
+
+    // 1. Real Cedar AST differential test: modifying a threshold in `.cedar` text changes PDP output!
+    let orig_pdp = irongraph_cedar::CedarPolicyEngine::from_policy_source(
+        "3.2.0",
+        contracts.cedar_policy_src.clone(),
+    )
+    .unwrap();
+    let stricter_src = contracts
+        .cedar_policy_src
+        .replace("calibrator_score_bp >= 9500", "calibrator_score_bp >= 9900");
+    let stricter_pdp =
+        irongraph_cedar::CedarPolicyEngine::from_policy_source("3.2.0", stricter_src).unwrap();
+
+    let ctx = irongraph_cedar::CedarTcbContext {
+        reach_status: "UNREACHABLE".to_string(),
+        hops: None,
+        on_min_cut: false,
+        all_relevant_sources_fresh: true,
+        open_d4_in_region: false,
+        trust_edge_age_hours: 100,
+        actor_probationary: false,
+        canary_touched: false,
+        model_triage_class_benign: true,
+        model_triage_class_tp: false,
+        calibrator_score_bp: 9600,
+        calibrator_ci_width_bp: 400,
+        partition_actions_5m: 0,
+        partition_action_budget_5m: 10,
+        global_actions_5m: 0,
+        global_action_ceiling_5m: 50,
+        trigger_d1: false,
+        tcb_change_authorized: false,
+        revert_is_reversible: false,
+        playbook_presigned_by_quorum: false,
+        playbook_trigger_conditions_met: false,
+        playbook_action_reversible: false,
+        quorum_service_verified: false,
+        quorum_distinct_signers: 0,
+        quorum_all_signers_tier0_ic: false,
+        resource_is_tier0_control_plane: false,
+    };
+    assert_eq!(
+        orig_pdp
+            .evaluate(
+                "ProductionTriageFleet",
+                SoarAction::AutoCloseSituation,
+                "sit:1",
+                &ctx,
+                AutonomyRolloutMode::Phase3CSteadyState,
+            )
+            .effect,
+        CedarEffect::Permit
+    );
+    assert_eq!(
+        stricter_pdp
+            .evaluate(
+                "ProductionTriageFleet",
+                SoarAction::AutoCloseSituation,
+                "sit:1",
+                &ctx,
+                AutonomyRolloutMode::Phase3CSteadyState,
+            )
+            .effect,
+        CedarEffect::Deny
+    );
+
+    // 2. Wrong-principal regression + Durable state persistence across restart
+    let state_dir = std::env::temp_dir().join(format!(
+        "irongraph_durable_test_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let (sglang_url, _) = spawn_mock_sglang_server(false).await;
+    let client1 = SglangClient::new(SglangClientConfig {
+        base_url: sglang_url.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    let p1 = IronGraphPipeline::with_options(
+        contracts.clone(),
+        client1,
+        None,
+        AutonomyRolloutMode::Phase3BConvergence,
+        false,
+        Some(&state_dir),
+    )
+    .unwrap();
+
+    p1.cdc_upsert_node(make_node("T", vec!["Tier0Asset"], Some("t0")))
+        .await;
+    p1.cdc_upsert_node(make_node("okta:admin", vec!["IDPUser"], Some("corp")))
+        .await;
+    p1.cdc_upsert_node(make_node("okta:u", vec!["IDPUser"], Some("corp")))
+        .await;
+    p1.run_d5_posture_snapshot().await;
+
+    let now = Utc::now();
+    let admin_ev = OcsfEvent {
+        class_uid: 6003,
+        activity_name: "oauth.grant.created".to_string(),
+        time: now,
+        metadata: OcsfMetadata {
+            version: "1.10.0".to_string(),
+            uid: "evt_admin_grant_u".to_string(),
+            source: "okta".to_string(),
+            source_account_id: Some("org1".to_string()),
+            profiles: vec![],
+            extensions: OcsfMetadataExtensions {
+                raw_sha256: "abc".to_string(),
+                source_event_time: now,
+                source_received_at: now,
+            },
+        },
+        actor_native_id: "admin".to_string(),
+        actor_kind: "IDPUser".to_string(),
+        canonical_actor_uuid: Some("okta:admin".to_string()),
+        target_native_id: Some("u".to_string()),
+        target_canonical_id: Some("okta:u".to_string()),
+        target_kind: Some("IDPUser".to_string()),
+        crypto_join_keys: HashMap::new(),
+        untrusted_fields: HashMap::new(),
+        lineage: Default::default(),
+        ai_operation: None,
+        unmapped: HashMap::new(),
+        is_mutating: true,
+        unmanaged_device: false,
+        is_new_asn: false,
+    };
+
+    let (_deltas, sits) = p1
+        .cdc_upsert_edge(
+            make_edge(
+                "e_u_t",
+                "okta:u",
+                "T",
+                "HAS_OAUTH_SCOPE",
+                "okta_openhound",
+                1,
+                LineageClass::LineageSpecific,
+                ChangeProvenanceState::ClickopsUnprovenanced,
+            ),
+            Some(&admin_ev),
+        )
+        .await;
+    assert_eq!(sits.len(), 1);
+    assert_eq!(sits[0].canonical_actor_id, "okta:u");
+
+    let rec = p1
+        .triage_and_act_on_situation(&sits[0], ApmContext::default(), None, None)
+        .await
+        .unwrap();
+    // Exposed principal MUST be `okta:u` (REACHABLE_WITHIN_HORIZON, 1 candidate), NOT `okta:admin`!
+    assert_eq!(rec.affected_principal_canonical_id, "okta:u");
+    assert_eq!(rec.initiating_actor_canonical_id, "okta:admin");
+    assert_eq!(rec.tcb_context.reach_status, "REACHABLE_WITHIN_HORIZON");
+    assert!(!rec.enriched_payload.remediation_candidates.is_empty());
+
+    // Simulate process restart with same state_dir -> nodes, edges, and WORM ledger survive!
+    drop(p1);
+    let client2 = SglangClient::new(SglangClientConfig {
+        base_url: sglang_url,
+        ..Default::default()
+    })
+    .unwrap();
+    let p2 = IronGraphPipeline::with_options(
+        contracts,
+        client2,
+        None,
+        AutonomyRolloutMode::Phase3BConvergence,
+        false,
+        Some(&state_dir),
+    )
+    .unwrap();
+    assert_eq!(p2.graph.read().await.node_count(), 3);
+    assert_eq!(p2.graph.read().await.edge_count(), 1);
+    assert_eq!(p2.worm_ledger.read().await.entries().len(), 1);
+    assert!(p2.worm_ledger.read().await.verify_chain_integrity());
+    let _ = std::fs::remove_dir_all(&state_dir);
 }

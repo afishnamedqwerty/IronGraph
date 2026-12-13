@@ -58,6 +58,10 @@ pub struct PostureFinding {
     pub tre_ratio: f64,
     pub reachable_non_tier0_count: usize,
     pub total_non_tier0_count: usize,
+    #[serde(default)]
+    pub unknown_stale_count: usize,
+    #[serde(default)]
+    pub pending_count: usize,
     pub tre_gate_phase: TreGatePhase,
     pub min_cut_cardinality: usize,
     pub min_cut_edge_ids: Vec<String>,

@@ -58,6 +58,17 @@ impl D2PathTraversalDetector {
         &self.auto_promoted_hubs
     }
 
+    pub fn has_active_chain(&self, node_id: &str) -> bool {
+        self.chains_by_node
+            .get(node_id)
+            .map(|dq| !dq.is_empty())
+            .unwrap_or(false)
+            || self.chains_by_node.values().any(|dq| {
+                dq.iter()
+                    .any(|c| c.origin_actor == node_id || c.current_node == node_id)
+            })
+    }
+
     /// Processes a normalized OCSF event projected onto ESR `usage_events`.
     /// Returns `(Vec<DetectorFinding>, Option<String> /* D4 fanout auto-promotion warning */)`.
     pub fn process_event(
@@ -68,10 +79,33 @@ impl D2PathTraversalDetector {
         let mut findings = Vec::new();
         let mut d4_hub_warning = None;
 
-        let actor_id = match &event.canonical_actor_uuid {
-            Some(id) => id.clone(),
-            None => event.actor_native_id.clone(),
-        };
+        let actor_id = graph
+            .resolve_existing_node_id(
+                event.canonical_actor_uuid.as_deref(),
+                &event.metadata.source,
+                &event.actor_native_id,
+            )
+            .unwrap_or_else(|| {
+                event
+                    .canonical_actor_uuid
+                    .clone()
+                    .unwrap_or_else(|| event.actor_native_id.clone())
+            });
+
+        let resolved_target = event.target_native_id.as_deref().map(|tn| {
+            graph
+                .resolve_existing_node_id(
+                    event.target_canonical_id.as_deref(),
+                    &event.metadata.source,
+                    tn,
+                )
+                .unwrap_or_else(|| {
+                    event
+                        .target_canonical_id
+                        .clone()
+                        .unwrap_or_else(|| tn.to_string())
+                })
+        });
 
         // Match this event's activity_name against outgoing control edges from actor_id via ESR usage_events
         let matching_specs = graph.esr.edge_kinds_for_usage_action(&event.activity_name);
@@ -88,8 +122,7 @@ impl D2PathTraversalDetector {
                         let base = edge.kind.split(':').next().unwrap_or(&edge.kind);
                         base == s.kind
                     })
-                    && event
-                        .target_canonical_id
+                    && resolved_target
                         .as_deref()
                         .map(|t| t == edge.end)
                         .unwrap_or(true)
@@ -146,22 +179,22 @@ impl D2PathTraversalDetector {
                 if now < prev.last_timestamp {
                     continue;
                 }
-                let proof = match effective_class {
-                    LineageClass::LineageSpecific => {
-                        if (now - prev.last_timestamp) <= Duration::days(LINEAGE_SPECIFIC_TTL_DAYS)
-                        {
-                            Some("DIRECT_IDENTITY_MATCH".to_string())
-                        } else {
-                            None
-                        }
+                let requires_hub_continuity = effective_class == LineageClass::SharedHub
+                    || prev.last_lineage_class == LineageClass::SharedHub;
+                let proof = if !requires_hub_continuity {
+                    if (now - prev.last_timestamp) <= Duration::days(LINEAGE_SPECIFIC_TTL_DAYS) {
+                        Some("DIRECT_IDENTITY_MATCH".to_string())
+                    } else {
+                        None
                     }
-                    LineageClass::SharedHub => Self::verify_shared_hub_continuity(
+                } else {
+                    Self::verify_shared_hub_continuity(
                         &prev.origin_actor,
                         &prev.last_lineage,
                         &event.lineage,
                         prev.last_timestamp,
                         now,
-                    ),
+                    )
                 };
 
                 if let Some(lineage_proof) = proof {
@@ -235,8 +268,8 @@ impl D2PathTraversalDetector {
                         ReachabilityStatus::ReachableWithinHorizon
                             | ReachabilityStatus::UnknownStale
                     );
-                let clean_source_violation = !graph.is_tier0(&chain.origin_actor)
-                    && to_hops.is_some();
+                let clean_source_violation =
+                    !graph.is_tier0(&chain.origin_actor) && to_hops.is_some();
 
                 let should_fire = advanced_closer
                     && (chain.touched_young_edge

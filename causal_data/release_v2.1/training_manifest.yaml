@@ -21,13 +21,3 @@ implementation_digests:
   enricher_alias_service: sha256:9c72a0b441de5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a
   cedar_tcb_context_builder: sha256:1f30b8d772cc9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e
   behavioral_equivalence_ci_report: ci-reports/equiv-5000w-2026-12-10.signed.json
-org_profile: frontier_demo
-dataset_stats:
-  total_worldsim_samples: 368
-  sft_train_samples: 278
-  sft_val_samples: 37
-  rlvr_tasks: 278
-  tier4_summarizer_samples: 36
-  eval_counterfactual: 49
-  eval_ingestion_audit: 4
-  gates_passed: true

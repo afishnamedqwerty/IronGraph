@@ -49,10 +49,12 @@ pub enum TriggerType {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TreGatePhase {
+    #[serde(rename = "PHASE_1_TIGHT", alias = "PHASE1_TIGHT")]
     Phase1Tight,
+    #[serde(rename = "PHASE_2_EXPANDED", alias = "PHASE2_EXPANDED")]
     Phase2Expanded,
+    #[serde(rename = "PHASE_3_FULL_HORIZON", alias = "PHASE3_FULL_HORIZON")]
     Phase3FullHorizon,
 }
 
@@ -99,6 +101,9 @@ pub struct AliasedPrimaryEvent {
     pub actor_alias: String,
     pub actor_kind: String,
     pub observed_action: String,
+    /// Distinct affected principal alias when an operator/admin initiates a change for another identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected_principal_alias: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

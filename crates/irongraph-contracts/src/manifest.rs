@@ -158,8 +158,8 @@ impl ContractManifest {
 
         let mut minor_bumps = Vec::new();
         for (field, t_ver, p_ver) in pairs {
-            let (t_maj, t_min, _) = parse_semver(t_ver)?;
-            let (p_maj, p_min, _) = parse_semver(p_ver)?;
+            let (t_maj, t_min, t_pat) = parse_semver(t_ver)?;
+            let (p_maj, p_min, p_pat) = parse_semver(p_ver)?;
             if t_maj != p_maj {
                 return Err(Gate0Error::SemanticMajorMismatch {
                     field: field.to_string(),
@@ -167,7 +167,7 @@ impl ContractManifest {
                     production: p_ver.to_string(),
                 });
             }
-            if t_min != p_min {
+            if t_min != p_min || t_pat != p_pat {
                 minor_bumps.push(format!("{field}: {t_ver} -> {p_ver}"));
             }
         }

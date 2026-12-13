@@ -134,8 +134,9 @@ impl SglangClient {
             let pem = std::fs::read(id_path).map_err(|e| {
                 SglangError::MtlsConfig(format!("failed reading SPIFFE identity PEM: {e}"))
             })?;
-            let ident = Identity::from_pem(&pem)
-                .map_err(|e| SglangError::MtlsConfig(format!("invalid SPIFFE identity PEM: {e}")))?;
+            let ident = Identity::from_pem(&pem).map_err(|e| {
+                SglangError::MtlsConfig(format!("invalid SPIFFE identity PEM: {e}"))
+            })?;
             builder = builder.identity(ident);
         }
 

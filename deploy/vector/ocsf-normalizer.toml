@@ -20,7 +20,7 @@ raw_bytes = encode_json(.)
 type = "route"
 inputs = ["normalize_ocsf_v1_10_0"]
 [transforms.route_ocsf_validity.route]
-valid_identity_cdc = '.class_uid == 3001 || .class_uid == 3004 || .class_uid == 3005 || .class_uid == 3006 || (.class_uid == 6003 && .is_mutating == true)'
+valid_identity_cdc = 'exists(.class_uid) && exists(.actor_native_id) && exists(.metadata.extensions.raw_sha256) && (.class_uid == 3001 || .class_uid == 3004 || .class_uid == 3005 || .class_uid == 3006 || (.class_uid == 6003 && .is_mutating == true))'
 valid_normalized = 'exists(.class_uid) && exists(.actor_native_id) && exists(.metadata.extensions.raw_sha256)'
 
 [sinks.redpanda_normalized]

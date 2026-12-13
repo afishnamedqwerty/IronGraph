@@ -74,9 +74,17 @@ def main() -> None:
         if line.strip()
     ]
 
-    # Fit structural profile from org estate stats + incident base rates
+    # Fit structural profile & base rates STRICTLY on training-period incidents (before holdout_cutoff)
+    # to eliminate temporal holdout leakage (§11.1).
+    train_incidents = [
+        inc
+        for inc in raw_incidents
+        if datetime.strptime(inc["closed_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) < holdout_cutoff
+    ]
+    fit_source = train_incidents if train_incidents else raw_incidents
+
     base = BUILTIN_ARCHETYPES["arch_ai_frontier_m"]
-    stats_list = [inc.get("estate_stats", {}) for inc in raw_incidents if inc.get("estate_stats")]
+    stats_list = [inc.get("estate_stats", {}) for inc in fit_source if inc.get("estate_stats")]
     headcount = int(sum(s.get("headcount", base.headcount) for s in stats_list) / max(1, len(stats_list))) if stats_list else base.headcount
     oauth_cnt = int(sum(s.get("oauth_apps_count", base.oauth_apps_count) for s in stats_list) / max(1, len(stats_list))) if stats_list else base.oauth_apps_count
     cloud_cnt = int(sum(s.get("cloud_roles_count", base.cloud_roles_count) for s in stats_list) / max(1, len(stats_list))) if stats_list else base.cloud_roles_count
@@ -87,7 +95,7 @@ def main() -> None:
     ) if stats_list else base.ticket_hygiene_rate
 
     class_counts = {"TRUE_POSITIVE": 0, "BENIGN_POSITIVE": 0, "FALSE_POSITIVE": 0}
-    for inc in raw_incidents:
+    for inc in fit_source:
         c = inc.get("triage_class", "FALSE_POSITIVE")
         if c in class_counts:
             class_counts[c] += 1

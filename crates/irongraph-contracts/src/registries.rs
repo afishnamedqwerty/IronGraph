@@ -63,7 +63,9 @@ impl EdgeSemanticsRegistry {
     }
 
     pub fn is_control_edge(&self, kind: &str) -> bool {
-        self.get_edge(kind).map(|e| e.is_control_edge).unwrap_or(false)
+        self.get_edge(kind)
+            .map(|e| e.is_control_edge)
+            .unwrap_or(false)
     }
 
     pub fn lineage_class(&self, kind: &str) -> LineageClass {
@@ -257,12 +259,9 @@ impl ContractBundle {
         let verdict_schema: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
             resolve_contract_file(dir, "verdict_schema.json", "verdict_schema.v2.1.json"),
         )?)?;
-        let summarizer_schema: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(resolve_contract_file(
-                dir,
-                "summarizer_schema.json",
-                "summarizer_schema.v2.1.json",
-            ))?)?;
+        let summarizer_schema: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+            resolve_contract_file(dir, "summarizer_schema.json", "summarizer_schema.v2.1.json"),
+        )?)?;
         let system_prompt = std::fs::read_to_string(resolve_contract_file(
             dir,
             "system_prompt.v8.0.0.txt",

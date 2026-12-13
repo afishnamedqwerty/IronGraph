@@ -82,7 +82,8 @@ impl QuarantinedSummarizerClient {
                         .pointer("/choices/0/message/content")
                         .and_then(|v| v.as_str())
                     {
-                        if let Ok(mut parsed) = serde_json::from_str::<QuarantinedSummary>(content) {
+                        if let Ok(mut parsed) = serde_json::from_str::<QuarantinedSummary>(content)
+                        {
                             // Hard-enforce tainted invariant regardless of model output
                             parsed.tainted = true;
                             return parsed;

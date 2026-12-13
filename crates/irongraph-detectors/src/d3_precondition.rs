@@ -28,8 +28,17 @@ const PRIVILEGED_NHI_KINDS: &[&str] = &[
     "MCPServer",
 ];
 
+const DELEGATED_TARGET_PRECONDITIONS: &[&str] = &[
+    "mfa.factor.reset",
+    "mfa.factor.enroll",
+    "recovery_channel.modify",
+    "helpdesk.password.reset",
+    "oauth.consent.third_party",
+];
+
 /// D3 — Path Precondition Change Detector with v2.1 TRE-Gated Phased Activation (§1.4 D3).
 /// Dynamically scales active principal scope based on D5 estate TRE to eliminate Day-1 alert storms.
+/// Evaluates the *affected target principal* for delegated operator/admin identity changes!
 pub struct D3PreconditionDetector;
 
 impl D3PreconditionDetector {
@@ -46,10 +55,47 @@ impl D3PreconditionDetector {
             return None;
         }
 
-        let actor_id = event
-            .canonical_actor_uuid
-            .as_deref()
-            .unwrap_or(&event.actor_native_id);
+        let is_delegated = DELEGATED_TARGET_PRECONDITIONS.contains(&event.activity_name.as_str());
+        let affected_id = if is_delegated {
+            if let Some(target_native) = event.target_native_id.as_deref() {
+                graph
+                    .resolve_existing_node_id(
+                        event.target_canonical_id.as_deref(),
+                        &event.metadata.source,
+                        target_native,
+                    )
+                    .or_else(|| event.target_canonical_id.clone())
+                    .unwrap_or_else(|| target_native.to_string())
+            } else {
+                graph
+                    .resolve_existing_node_id(
+                        event.canonical_actor_uuid.as_deref(),
+                        &event.metadata.source,
+                        &event.actor_native_id,
+                    )
+                    .unwrap_or_else(|| {
+                        event
+                            .canonical_actor_uuid
+                            .clone()
+                            .unwrap_or_else(|| event.actor_native_id.clone())
+                    })
+            }
+        } else {
+            graph
+                .resolve_existing_node_id(
+                    event.canonical_actor_uuid.as_deref(),
+                    &event.metadata.source,
+                    &event.actor_native_id,
+                )
+                .unwrap_or_else(|| {
+                    event
+                        .canonical_actor_uuid
+                        .clone()
+                        .unwrap_or_else(|| event.actor_native_id.clone())
+                })
+        };
+
+        let actor_id = affected_id.as_str();
         let node = graph.get_node(actor_id)?;
         if graph.is_tier0(actor_id) {
             return None;

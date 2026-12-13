@@ -96,7 +96,7 @@ impl OcsfNormalizer {
     }
 
     /// Validates an already-structured OCSF v1.10.0 event envelope and isolates AWF fields.
-    pub fn validate_event(&self, mut event: OcsfEvent) -> Result<OcsfEvent, DlqRecord> {
+    pub fn validate_event(&self, mut event: OcsfEvent) -> Result<OcsfEvent, Box<DlqRecord>> {
         let source = event.metadata.source.clone();
         let mut stat = self
             .stats
@@ -146,7 +146,7 @@ impl OcsfNormalizer {
                 raw_payload: raw_val,
             };
             self.dlq.entry(source).or_default().push(rec.clone());
-            return Err(rec);
+            return Err(Box::new(rec));
         }
 
         // Enforce AWF Registry hygiene: move any forbidden join keys out of crypto_join_keys into untrusted_fields.
@@ -182,7 +182,7 @@ impl OcsfNormalizer {
     }
 
     /// Normalizes a raw vendor JSON envelope into strict OCSF v1.10.0, routing failures to DLQ.
-    pub fn normalize_raw(&self, raw: RawVendorEvent) -> Result<OcsfEvent, DlqRecord> {
+    pub fn normalize_raw(&self, raw: RawVendorEvent) -> Result<OcsfEvent, Box<DlqRecord>> {
         let raw_sha = Self::sha256_json(&raw.raw_json);
         let obj = match raw.raw_json.as_object() {
             Some(o) => o,
@@ -257,6 +257,7 @@ impl OcsfNormalizer {
             "is_mutating",
             "crypto_join_keys",
             "untrusted_fields",
+            "lineage",
             "ai_operation",
         ];
 
@@ -283,6 +284,11 @@ impl OcsfNormalizer {
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
 
+        let lineage: irongraph_contracts::CryptographicLineage = obj
+            .get("lineage")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+
         let ai_operation = obj
             .get("ai_operation")
             .and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -295,6 +301,11 @@ impl OcsfNormalizer {
                 version: self.pinned_version.clone(),
                 uid,
                 source: raw.source.clone(),
+                source_account_id: if raw.source_account_id.trim().is_empty() {
+                    None
+                } else {
+                    Some(raw.source_account_id.clone())
+                },
                 profiles: if ai_operation.is_some() {
                     vec!["ai_operation".to_string()]
                 } else {
@@ -320,7 +331,7 @@ impl OcsfNormalizer {
                 .map(|s| s.to_string()),
             crypto_join_keys,
             untrusted_fields,
-            lineage: Default::default(),
+            lineage,
             ai_operation,
             unmapped,
             is_mutating: obj
@@ -346,14 +357,14 @@ impl OcsfNormalizer {
         raw_sha: &str,
         reason: &str,
         raw_payload: serde_json::Value,
-    ) -> Result<OcsfEvent, DlqRecord> {
-        let mut stat = self
-            .stats
-            .entry(source.to_string())
-            .or_insert_with(|| SourcePipelineStats {
-                source: source.to_string(),
-                ..Default::default()
-            });
+    ) -> Result<OcsfEvent, Box<DlqRecord>> {
+        let mut stat =
+            self.stats
+                .entry(source.to_string())
+                .or_insert_with(|| SourcePipelineStats {
+                    source: source.to_string(),
+                    ..Default::default()
+                });
         stat.total_events += 1;
         stat.dlq_events += 1;
         let rec = DlqRecord {
@@ -368,7 +379,7 @@ impl OcsfNormalizer {
             .entry(source.to_string())
             .or_default()
             .push(rec.clone());
-        Err(rec)
+        Err(Box::new(rec))
     }
 
     pub fn stats_for(&self, source: &str) -> Option<SourcePipelineStats> {

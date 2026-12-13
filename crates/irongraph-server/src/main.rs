@@ -29,9 +29,17 @@ enum Commands {
     Serve {
         #[arg(long, env = "IRONGRAPH_BIND", default_value = "0.0.0.0:8080")]
         bind: SocketAddr,
-        #[arg(long, env = "SGLANG_VERDICT_URL", default_value = "http://127.0.0.1:30000")]
+        #[arg(
+            long,
+            env = "SGLANG_VERDICT_URL",
+            default_value = "http://127.0.0.1:30000"
+        )]
         sglang_verdict_url: String,
-        #[arg(long, env = "SGLANG_VERDICT_MODEL", default_value = "inkling-2-mini-secgraph-v2.1")]
+        #[arg(
+            long,
+            env = "SGLANG_VERDICT_MODEL",
+            default_value = "inkling-2-mini-secgraph-v2.1"
+        )]
         sglang_verdict_model: String,
         #[arg(long, env = "SGLANG_API_KEY")]
         sglang_api_key: Option<String>,
@@ -43,6 +51,12 @@ enum Commands {
         spiffe_ca_bundle: Option<PathBuf>,
         #[arg(long, env = "IRONGRAPH_SHADOW_MODE", default_value_t = true)]
         shadow_mode: bool,
+        /// Automatically run triage on every emitted D1-D4 situation (continuous event->alert->ledger loop).
+        #[arg(long, env = "IRONGRAPH_AUTO_TRIAGE", default_value_t = true)]
+        auto_triage: bool,
+        /// Optional durable state directory preserving graph, tombstones, remediations, and WORM ledger across restarts.
+        #[arg(long, env = "IRONGRAPH_STATE_DIR")]
+        state_dir: Option<PathBuf>,
     },
     /// Run CI Symbolic Property Verification over Track A v2.1 Cedar policy bundle (§3.5).
     VerifyCedar,
@@ -110,6 +124,8 @@ async fn main() -> anyhow::Result<()> {
             spiffe_identity_pem,
             spiffe_ca_bundle,
             shadow_mode,
+            auto_triage,
+            state_dir,
         } => {
             // Mandatory startup Cedar symbolic self-verification
             let cedar_check = CedarPolicyEngine::from_policy_source(
@@ -149,17 +165,32 @@ async fn main() -> anyhow::Result<()> {
                 AutonomyRolloutMode::Phase3AStabilization
             };
 
-            let pipeline = Arc::new(IronGraphPipeline::new(
+            let pipeline = Arc::new(IronGraphPipeline::with_options(
                 contracts,
                 sglang_client,
                 summarizer,
                 mode,
+                auto_triage,
+                state_dir.as_deref(),
             )?);
+
+            // Spawn background periodic unbounded reachability sweep & D4 integrity worker (15m / 5m cadence)
+            let bg_pipeline = pipeline.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
+                tick.tick().await; // skip immediate zero-tick
+                loop {
+                    tick.tick().await;
+                    let _ = bg_pipeline.run_d4_integrity_audit(&[]).await;
+                    let _ = bg_pipeline.run_d5_posture_snapshot().await;
+                }
+            });
 
             tracing::info!(
                 bind = %bind,
                 sglang_url = %sglang_verdict_url,
                 rollout_mode = ?mode,
+                auto_triage = auto_triage,
                 "IronGraph production server started"
             );
 

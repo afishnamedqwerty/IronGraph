@@ -60,11 +60,18 @@ impl SituationCepAggregator {
             finding.shared_resource_id.clone(),
         );
 
-        // Check if an active 15-minute sliding window exists for this actor+resource pair
+        // Prune expired burst windows (> 15 min old) to bound active memory
+        self.active_windows
+            .retain(|_, s| (now - s.window_end_utc) <= Duration::minutes(CEP_BURST_WINDOW_MINUTES));
+
+        // Check if an active 15-minute sliding window exists (rejecting negative time gaps!)
         let merge_existing = self
             .active_windows
             .get(&key)
-            .map(|s| (now - s.window_end_utc) <= Duration::minutes(CEP_BURST_WINDOW_MINUTES))
+            .map(|s| {
+                let delta = now - s.window_end_utc;
+                delta >= Duration::zero() && delta <= Duration::minutes(CEP_BURST_WINDOW_MINUTES)
+            })
             .unwrap_or(false);
 
         let open_d4_for_this = finding
@@ -118,8 +125,8 @@ impl SituationCepAggregator {
             sit.canary_touched |= finding.canary_touched;
             sit.clone()
         } else {
-            let short_hex = &Uuid::new_v4().simple().to_string()[..8];
-            let uid = format!("sit_{date_str}_{short_hex}");
+            let full_hex = Uuid::new_v4().simple().to_string();
+            let uid = format!("sit_{date_str}_{full_hex}");
             let primary_event = finding.primary_event.unwrap_or_else(|| {
                 let ts = Utc::now();
                 OcsfEvent {
@@ -128,11 +135,12 @@ impl SituationCepAggregator {
                     time: ts,
                     metadata: OcsfMetadata {
                         version: "1.10.0".to_string(),
-                        uid: format!("evt_{short_hex}"),
+                        uid: format!("evt_{full_hex}"),
                         source: finding
                             .affected_source
                             .clone()
                             .unwrap_or_else(|| "opengraph_cdc".to_string()),
+                        source_account_id: None,
                         profiles: Vec::new(),
                         extensions: OcsfMetadataExtensions {
                             raw_sha256: "cdc_derived".to_string(),

@@ -110,6 +110,34 @@ pub struct RehydratedVerdict {
 }
 
 impl AliasedVerdict {
+    /// Parses and validates raw JSON against the static XGrammar schema BEFORE deserializing into Rust
+    /// (ensuring `additionalProperties: false` catches forbidden fields like self-reported `confidence`),
+    /// verifies unique hypothesis IDs, and performs deterministic positional alias bounds checking + re-hydration (§3.1).
+    pub fn parse_validate_and_rehydrate(
+        raw_json: &str,
+        expected_situation_uid: &str,
+        schema: &serde_json::Value,
+        alias_map: &PositionalAliasMap,
+        reasoning_narrative: Option<String>,
+    ) -> Result<RehydratedVerdict, VerdictValidationError> {
+        let raw_val: serde_json::Value = serde_json::from_str(raw_json)
+            .map_err(|e| VerdictValidationError::SchemaViolation(e.to_string()))?;
+        let validator = jsonschema::validator_for(schema)
+            .map_err(|e| VerdictValidationError::SchemaViolation(e.to_string()))?;
+        if let Err(errors) = validator.validate(&raw_val) {
+            let msg = errors.map(|e| e.to_string()).collect::<Vec<_>>().join("; ");
+            return Err(VerdictValidationError::SchemaViolation(msg));
+        }
+        let parsed: Self = serde_json::from_value(raw_val)
+            .map_err(|e| VerdictValidationError::SchemaViolation(e.to_string()))?;
+        parsed.validate_and_rehydrate(
+            expected_situation_uid,
+            schema,
+            alias_map,
+            reasoning_narrative,
+        )
+    }
+
     /// Validates the verdict against the static JSON schema and performs strict deterministic
     /// post-decode positional alias bounds checking + re-hydration (§3.1).
     pub fn validate_and_rehydrate(
@@ -124,10 +152,7 @@ impl AliasedVerdict {
         let validator = jsonschema::validator_for(schema)
             .map_err(|e| VerdictValidationError::SchemaViolation(e.to_string()))?;
         if let Err(errors) = validator.validate(&val) {
-            let msg = errors
-                .map(|e| e.to_string())
-                .collect::<Vec<_>>()
-                .join("; ");
+            let msg = errors.map(|e| e.to_string()).collect::<Vec<_>>().join("; ");
             return Err(VerdictValidationError::SchemaViolation(msg));
         }
 
@@ -139,6 +164,15 @@ impl AliasedVerdict {
         }
         if self.hypotheses.len() < 2 {
             return Err(VerdictValidationError::InsufficientHypotheses);
+        }
+        let mut seen_h = std::collections::HashSet::new();
+        for h in &self.hypotheses {
+            if !seen_h.insert(h.id.as_str()) {
+                return Err(VerdictValidationError::SchemaViolation(format!(
+                    "Duplicate hypothesis id '{}'",
+                    h.id
+                )));
+            }
         }
 
         let mut rehydrated_hypotheses = Vec::with_capacity(self.hypotheses.len());
@@ -166,9 +200,8 @@ impl AliasedVerdict {
             decisive_canonical.push(alias_map.resolve(a)?.to_string());
         }
 
-        let mut ranked_canonical = Vec::with_capacity(
-            self.path_assessment.remediation_candidates_ranked.len(),
-        );
+        let mut ranked_canonical =
+            Vec::with_capacity(self.path_assessment.remediation_candidates_ranked.len());
         for a in &self.path_assessment.remediation_candidates_ranked {
             ranked_canonical.push(alias_map.resolve(a)?.to_string());
         }
@@ -184,10 +217,7 @@ impl AliasedVerdict {
             path_assessment: PathAssessment {
                 path_change_authorized: self.path_assessment.path_change_authorized.clone(),
                 remediation_candidates_ranked: ranked_canonical,
-                remediation_rationale_code: self
-                    .path_assessment
-                    .remediation_rationale_code
-                    .clone(),
+                remediation_rationale_code: self.path_assessment.remediation_rationale_code.clone(),
             },
             proposed_action_ladder: self.proposed_action_ladder.clone(),
             open_questions: self.open_questions.clone(),

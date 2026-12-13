@@ -3,7 +3,7 @@ use dashmap::DashMap;
 use irongraph_contracts::ReachabilityStatus;
 use irongraph_graph::{
     OpenGraphEngine, ReachabilityDeltaEvent, SpeculativeGateResult, SpeculativeGateVerdict,
-    SpeculativeGraphGatekeeper, SpeculativePlanDiff,
+    SpeculativeGraphGatekeeper,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -23,6 +23,7 @@ pub struct PathRemediationRecord {
     pub situation_uid: String,
     pub target_principal_id: String,
     pub cut_edge_ids: Vec<String>,
+    pub opened_graph_revision: u64,
     pub pr_url: String,
     pub speculative_gate_result: SpeculativeGateResult,
     pub state: PathRemediationState,
@@ -31,9 +32,10 @@ pub struct PathRemediationRecord {
 }
 
 /// §1.7 Closed-Loop Path Management Engine (Permanently Severing Attack Paths).
-/// Enforces Speculative Graph Gate verification on every remediation PR and guarantees that a
-/// D1/D5 finding transitions to `CLOSED_VERIFIED` STRICTLY when CDC observes the edge deletion
-/// and `graph.reachability.delta.v1` publishes the principal's transition to `UNREACHABLE`.
+/// Enforces corrective Speculative Remediation Cut verification on every PR (proving all proposed
+/// cut edges exist AND disconnect `target_principal_id` to `UNREACHABLE`) and transitions a finding
+/// to `CLOSED_VERIFIED` strictly upon observing CDC removal of a proposed cut edge transitioning
+/// `target_principal_id` to `UNREACHABLE`.
 pub struct PathManagementLoop {
     records: DashMap<String, PathRemediationRecord>,
 }
@@ -51,6 +53,10 @@ impl PathManagementLoop {
         }
     }
 
+    pub fn restore_record(&self, rec: PathRemediationRecord) {
+        self.records.insert(rec.remediation_id.clone(), rec);
+    }
+
     /// Opens a speculatively gated IaC/IAM remediation PR proposing removal of `cut_edge_ids`.
     pub fn open_remediation_pr(
         &self,
@@ -59,16 +65,14 @@ impl PathManagementLoop {
         target_principal_id: &str,
         cut_edge_ids: Vec<String>,
     ) -> PathRemediationRecord {
-        let rem_id = format!("rem_{}", &Uuid::new_v4().simple().to_string()[..8]);
-        let pr_id = format!("pr-irongraph-{rem_id}");
-        let diff = SpeculativePlanDiff {
-            pr_id: pr_id.clone(),
-            added_nodes: vec![],
-            added_edges: vec![],
-            removed_edge_ids: cut_edge_ids.clone(),
-            risk_acceptance: None,
-        };
-        let gate_res = SpeculativeGraphGatekeeper::evaluate(graph, &diff);
+        let rem_id = format!("rem_{}", Uuid::new_v4().simple());
+        let pr_id = format!("pr-irongraph-{}", &rem_id[4..12]);
+        let gate_res = SpeculativeGraphGatekeeper::evaluate_remediation(
+            graph,
+            &pr_id,
+            target_principal_id,
+            &cut_edge_ids,
+        );
         let state = if gate_res.verdict == SpeculativeGateVerdict::Passed {
             PathRemediationState::PrOpenedSpeculativeVerified
         } else {
@@ -80,6 +84,7 @@ impl PathManagementLoop {
             situation_uid: situation_uid.to_string(),
             target_principal_id: target_principal_id.to_string(),
             cut_edge_ids,
+            opened_graph_revision: graph.graph_revision(),
             pr_url: format!("https://github.internal/sec-iac/pull/{pr_id}"),
             speculative_gate_result: gate_res,
             state,
@@ -100,21 +105,33 @@ impl PathManagementLoop {
         Some(entry.clone())
     }
 
-    /// Consumes `graph.reachability.delta.v1` events; transitions matching findings to `CLOSED_VERIFIED`
-    /// strictly upon observing `new_status == UNREACHABLE`.
+    /// Consumes `graph.reachability.delta.v1` events; transitions matching verified remediation records
+    /// to `CLOSED_VERIFIED` strictly upon observing a transition from reachable -> `UNREACHABLE`
+    /// caused by one of the record's proposed `cut_edge_ids`.
     pub fn process_reachability_deltas(
         &self,
         deltas: &[ReachabilityDeltaEvent],
     ) -> Vec<PathRemediationRecord> {
         let mut newly_closed = Vec::new();
         for d in deltas {
-            if d.new_status != ReachabilityStatus::Unreachable {
+            if d.new_status != ReachabilityStatus::Unreachable
+                || d.old_status == ReachabilityStatus::Unreachable
+            {
                 continue;
             }
             for mut entry in self.records.iter_mut() {
-                if entry.target_principal_id == d.node_id
-                    && entry.state != PathRemediationState::ClosedVerified
-                {
+                let is_verified_pr = matches!(
+                    entry.state,
+                    PathRemediationState::PrOpenedSpeculativeVerified
+                        | PathRemediationState::TicketMarkedDoneAwaitingCdc
+                );
+                let edge_matches = d
+                    .causing_edge_id
+                    .as_ref()
+                    .map(|eid| entry.cut_edge_ids.iter().any(|c| c == eid))
+                    .unwrap_or(false);
+
+                if entry.target_principal_id == d.node_id && is_verified_pr && edge_matches {
                     entry.state = PathRemediationState::ClosedVerified;
                     entry.closed_verified_at = Some(Utc::now());
                     newly_closed.push(entry.clone());

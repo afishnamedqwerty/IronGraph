@@ -141,7 +141,9 @@ impl DeterministicFeatureExtractor {
     fn detect_lookalike(&self, lower_text: &str) -> (Option<String>, Option<usize>) {
         // Check tokens within the field against known-good targets for edit distance 1..=2
         let mut best: Option<(String, usize)> = None;
-        for token in lower_text.split(|c: char| c.is_whitespace() || c == '/' || c == ':' || c == ';') {
+        for token in
+            lower_text.split(|c: char| c.is_whitespace() || c == '/' || c == ':' || c == ';')
+        {
             if token.len() < 5 {
                 continue;
             }

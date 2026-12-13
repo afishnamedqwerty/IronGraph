@@ -62,10 +62,14 @@ when {
   !(resource in AssetGroup::"Tier0_ControlPlane")
 };
 
-// 4. Advisory Path Remediation PR (Always Allowed; Human Merge + Speculative Graph Gate Enforced)
+// 4. Advisory Path Remediation PR & Human Escalation (Always Allowed; Human Merge + Speculative Graph Gate Enforced)
 permit (
   principal in SOAR::ReasoningEngine::"ProductionTriageFleet",
-  action == SOAR::Action::"OpenPathRemediationPR",
+  action in [
+    SOAR::Action::"OpenPathRemediationPR",
+    SOAR::Action::"EscalateHumanTier0Ic",
+    SOAR::Action::"EscalateIngestionOncall"
+  ],
   resource
 );
 

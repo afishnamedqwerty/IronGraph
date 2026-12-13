@@ -67,6 +67,8 @@ pub struct OcsfMetadata {
     pub uid: String,
     pub source: String,
     #[serde(default)]
+    pub source_account_id: Option<String>,
+    #[serde(default)]
     pub profiles: Vec<String>,
     pub extensions: OcsfMetadataExtensions,
 }
@@ -90,6 +92,7 @@ pub struct AiOperationProfile {
 
 /// Cryptographic / authoritative session & token lineage headers carried on edge usage events (§1.4 D2).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CryptographicLineage {
     pub session_uid: Option<String>,
     pub parent_token_jti: Option<String>,

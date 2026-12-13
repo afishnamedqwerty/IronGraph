@@ -16,7 +16,10 @@ use std::collections::BTreeSet;
 pub struct EnrichedSituationBundle {
     pub payload: EnrichedSituationPayload,
     pub alias_map: PositionalAliasMap,
+    /// Exposed/affected principal whose reachability, path, and remediation govern decisions.
     pub canonical_actor_id: String,
+    /// Initiating operator/actor of the creating or triggering event (may differ from affected principal).
+    pub initiating_actor_id: String,
     pub canonical_resource_id: String,
     pub raw_trust_edge_age_hours: f64,
     pub all_sources_fresh: bool,
@@ -46,21 +49,38 @@ impl SituationEnricher {
         let mut alias_map = PositionalAliasMap::new();
         let now = Utc::now();
 
-        // 1. Register primary event and primary actor
+        // 1. Register primary event, affected/exposed principal (authoritative for path/TCB/remediation!),
+        //    and initiating actor (preserved separately when an admin/operator acts on another user's behalf).
         let e01 = alias_map.register_event(&raw.primary_event.metadata.uid)?;
-        let actor_canonical = raw
+        let affected_principal = if !raw.canonical_actor_id.trim().is_empty() {
+            raw.canonical_actor_id.clone()
+        } else {
+            raw.primary_event
+                .canonical_actor_uuid
+                .clone()
+                .unwrap_or_else(|| raw.primary_event.actor_native_id.clone())
+        };
+        let initiating_actor = raw
             .primary_event
             .canonical_actor_uuid
             .clone()
-            .unwrap_or_else(|| raw.canonical_actor_id.clone());
-        let actor_alias = alias_map.register_node(&actor_canonical)?;
+            .unwrap_or_else(|| raw.primary_event.actor_native_id.clone());
+
+        let actor_canonical = affected_principal;
+        let affected_alias = alias_map.register_node(&actor_canonical)?;
+        let initiating_alias = alias_map.register_node(&initiating_actor)?;
 
         let primary_event = AliasedPrimaryEvent {
             alias: e01.clone(),
             ocsf_class_uid: raw.primary_event.class_uid,
-            actor_alias: actor_alias.clone(),
+            actor_alias: initiating_alias.clone(),
             actor_kind: raw.primary_event.actor_kind.clone(),
             observed_action: raw.primary_event.activity_name.clone(),
+            affected_principal_alias: if initiating_actor != actor_canonical {
+                Some(affected_alias)
+            } else {
+                None
+            },
         };
 
         // 2. Register correlated events
@@ -183,10 +203,11 @@ impl SituationEnricher {
             });
         }
 
-        // 5. Compute deterministic min-cut remediation candidates (`C01..C32`)
-        let raw_candidates = graph.remediation_candidates_for(&[actor_canonical.clone()]);
-        let mut remediation_candidates = Vec::with_capacity(raw_candidates.len());
-        for cand in raw_candidates {
+        // 5. Compute deterministic min-cut remediation candidates (`C01..C32`, bounded to prevent alias overflow)
+        let raw_candidates =
+            graph.remediation_candidates_for(std::slice::from_ref(&actor_canonical));
+        let mut remediation_candidates = Vec::with_capacity(raw_candidates.len().min(32));
+        for cand in raw_candidates.into_iter().take(32) {
             let g_alias = alias_map.register_edge(&cand.edge_id)?;
             let c_alias = alias_map.register_candidate(&cand.edge_id)?;
             remediation_candidates.push(AliasedRemediationCandidate {
@@ -228,7 +249,7 @@ impl SituationEnricher {
             }
         }
         let mut open_d4_aliases = Vec::new();
-        for d4_uid in &open_d4_set {
+        for d4_uid in open_d4_set.iter().take(19) {
             open_d4_aliases.push(alias_map.register_d4(d4_uid)?);
         }
 
@@ -268,11 +289,10 @@ impl SituationEnricher {
             }
         }
 
+        // Clean-source violation applies to active within-horizon control paths (leaving BEYOND_HORIZON in T2 per §3.2)
         let clean_source_violation = !graph.is_tier0(&actor_canonical)
-            && matches!(
-                reach_status,
-                ReachabilityStatus::ReachableWithinHorizon | ReachabilityStatus::BeyondHorizon
-            );
+            && reach_status == ReachabilityStatus::ReachableWithinHorizon
+            && hops.map(|h| h <= 2).unwrap_or(false);
 
         let actor_probationary = actor_node.map(|n| n.is_probationary).unwrap_or(false);
         let canary_touched = raw.canary_touched || actor_node.map(|n| n.is_canary).unwrap_or(false);
@@ -345,6 +365,7 @@ impl SituationEnricher {
             payload,
             alias_map,
             canonical_actor_id: actor_canonical,
+            initiating_actor_id: initiating_actor,
             canonical_resource_id: nearest_tier0_id
                 .unwrap_or_else(|| raw.shared_resource_id.clone()),
             raw_trust_edge_age_hours: trust_edge_age_hours,

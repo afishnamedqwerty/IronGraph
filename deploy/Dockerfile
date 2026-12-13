@@ -1,9 +1,9 @@
 FROM rust:1.89-slim AS builder
 WORKDIR /build
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY contracts ./contracts
-RUN cargo build --release --bin irongraph-server
+RUN cargo build --locked --release --bin irongraph-server
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*

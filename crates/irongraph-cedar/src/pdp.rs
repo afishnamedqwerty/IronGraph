@@ -1,7 +1,11 @@
+use crate::ast::{
+    eval_expr, parse_cedar_bundle, AstEffect, ConditionKind, EntityMatch, EvalVal, PolicyStmt,
+};
 use crate::CedarTcbContext;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum SoarAction {
@@ -15,9 +19,28 @@ pub enum SoarAction {
     ExecuteTier0Playbook,
     IsolateComputeHost,
     RevokeIdentityGlobal,
+    EscalateHumanTier0Ic,
+    EscalateIngestionOncall,
 }
 
 impl SoarAction {
+    pub fn as_cedar_name(self) -> &'static str {
+        match self {
+            Self::AutoCloseSituation => "AutoCloseSituation",
+            Self::ThrottleIntegrationEgress => "ThrottleIntegrationEgress",
+            Self::EmitCaepSessionRevoked => "EmitCaepSessionRevoked",
+            Self::RevokeOAuthClient => "RevokeOAuthClient",
+            Self::FreezeOidcTrustMutations => "FreezeOidcTrustMutations",
+            Self::RevertEdgeCreation => "RevertEdgeCreation",
+            Self::OpenPathRemediationPR => "OpenPathRemediationPR",
+            Self::ExecuteTier0Playbook => "ExecuteTier0Playbook",
+            Self::IsolateComputeHost => "IsolateComputeHost",
+            Self::RevokeIdentityGlobal => "RevokeIdentityGlobal",
+            Self::EscalateHumanTier0Ic => "EscalateHumanTier0Ic",
+            Self::EscalateIngestionOncall => "EscalateIngestionOncall",
+        }
+    }
+
     pub fn from_ladder_proposal(code: &str) -> Option<Self> {
         match code {
             "NO_ACTION_AUTO_CLOSE" => Some(Self::AutoCloseSituation),
@@ -28,6 +51,8 @@ impl SoarAction {
             "REVERT_EDGE_CREATION" => Some(Self::RevertEdgeCreation),
             "OPEN_PATH_REMEDIATION_PR" => Some(Self::OpenPathRemediationPR),
             "EXECUTE_TIER0_PLAYBOOK" => Some(Self::ExecuteTier0Playbook),
+            "ESCALATE_HUMAN_TIER0_IC" => Some(Self::EscalateHumanTier0Ic),
+            "ESCALATE_INGESTION_ONCALL" => Some(Self::EscalateIngestionOncall),
             _ => None,
         }
     }
@@ -37,13 +62,9 @@ impl SoarAction {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AutonomyRolloutMode {
-    /// Gate 2: 30-day Shadow Mode — simulate PDP, execute ZERO live actions.
     ObserveOnlyShadow,
-    /// Gate 3A (TRE > 15%): OpenPathRemediationPR + AutoCloseSituation for verified UNREACHABLE leaves only.
     Phase3AStabilization,
-    /// Gate 3B (5% <= TRE <= 15%): Add autonomous reversible containment & non-Tier-0 ClickOps revert.
     Phase3BConvergence,
-    /// Gate 3C (TRE < 5%): Full Track A v2.1 policy bundle including pre-signed Tier-0 break-glass.
     Phase3CSteadyState,
 }
 
@@ -66,15 +87,19 @@ pub struct CedarDecision {
     pub policy_bundle_sha256: String,
     pub evaluated_at: DateTime<Utc>,
     pub rationale: String,
+    /// Exact evaluated TCB context recorded per decision for immutable WORM audit parity.
+    pub evaluated_context: CedarTcbContext,
 }
 
-/// Deterministic Amazon Cedar Track A v2.1 Policy Decision Point (§3.5).
-/// Loads & verifies `track_a_v2.1.cedar` and enforces exact Cedar forbid-overrides-permit default-deny semantics.
+/// Authoritative Cedar Policy Decision Point (§3.5).
+/// Parses `track_a_v2.1.cedar` into an AST and executes the parsed policy statements directly
+/// (zero hand-coded policy thresholds: editing the `.cedar` file directly changes evaluation!).
 #[derive(Debug, Clone)]
 pub struct CedarPolicyEngine {
     pub bundle_version: String,
     pub policy_source: String,
     pub policy_sha256: String,
+    policies: Vec<PolicyStmt>,
 }
 
 impl CedarPolicyEngine {
@@ -83,20 +108,9 @@ impl CedarPolicyEngine {
         policy_source: impl Into<String>,
     ) -> anyhow::Result<Self> {
         let src = policy_source.into();
-        // Verify all 6 Track A v2.1 policy blocks are present in the loaded Cedar policy bundle
-        for required_token in [
-            "AutoCloseSituation",
-            "ThrottleIntegrationEgress",
-            "RevertEdgeCreation",
-            "OpenPathRemediationPR",
-            "ExecuteTier0Playbook",
-            "Tier0_ControlPlane",
-        ] {
-            if !src.contains(required_token) {
-                anyhow::bail!(
-                    "Cedar policy bundle missing mandatory Track A v2.1 clause '{required_token}'"
-                );
-            }
+        let policies = parse_cedar_bundle(&src)?;
+        if policies.is_empty() {
+            anyhow::bail!("Cedar policy bundle parsed zero policies");
         }
         let mut hasher = Sha256::new();
         hasher.update(src.as_bytes());
@@ -105,10 +119,145 @@ impl CedarPolicyEngine {
             bundle_version: bundle_version.into(),
             policy_source: src,
             policy_sha256: sha,
+            policies,
         })
     }
 
-    /// Evaluates a `(principal, action, resource, TCB context)` tuple under Cedar Track A v2.1 semantics.
+    pub fn policy_count(&self) -> usize {
+        self.policies.len()
+    }
+
+    fn context_to_map(ctx: &CedarTcbContext) -> HashMap<String, EvalVal> {
+        let mut m = HashMap::new();
+        m.insert(
+            "reach_status".to_string(),
+            EvalVal::Str(ctx.reach_status.clone()),
+        );
+        m.insert(
+            "all_relevant_sources_fresh".to_string(),
+            EvalVal::Bool(ctx.all_relevant_sources_fresh),
+        );
+        m.insert(
+            "open_d4_in_region".to_string(),
+            EvalVal::Bool(ctx.open_d4_in_region),
+        );
+        m.insert(
+            "trust_edge_age_hours".to_string(),
+            EvalVal::Int(ctx.trust_edge_age_hours as i64),
+        );
+        m.insert(
+            "actor_probationary".to_string(),
+            EvalVal::Bool(ctx.actor_probationary),
+        );
+        m.insert(
+            "canary_touched".to_string(),
+            EvalVal::Bool(ctx.canary_touched),
+        );
+        m.insert(
+            "model_triage_class_benign".to_string(),
+            EvalVal::Bool(ctx.model_triage_class_benign),
+        );
+        m.insert(
+            "model_triage_class_tp".to_string(),
+            EvalVal::Bool(ctx.model_triage_class_tp),
+        );
+        m.insert(
+            "calibrator_score_bp".to_string(),
+            EvalVal::Int(ctx.calibrator_score_bp as i64),
+        );
+        m.insert(
+            "calibrator_ci_width_bp".to_string(),
+            EvalVal::Int(ctx.calibrator_ci_width_bp as i64),
+        );
+        m.insert(
+            "partition_actions_5m".to_string(),
+            EvalVal::Int(ctx.partition_actions_5m as i64),
+        );
+        m.insert(
+            "partition_action_budget_5m".to_string(),
+            EvalVal::Int(ctx.partition_action_budget_5m as i64),
+        );
+        m.insert(
+            "global_actions_5m".to_string(),
+            EvalVal::Int(ctx.global_actions_5m as i64),
+        );
+        m.insert(
+            "global_action_ceiling_5m".to_string(),
+            EvalVal::Int(ctx.global_action_ceiling_5m as i64),
+        );
+        m.insert("trigger_d1".to_string(), EvalVal::Bool(ctx.trigger_d1));
+        m.insert(
+            "tcb_change_authorized".to_string(),
+            EvalVal::Bool(ctx.tcb_change_authorized),
+        );
+        m.insert(
+            "revert_is_reversible".to_string(),
+            EvalVal::Bool(ctx.revert_is_reversible),
+        );
+        m.insert(
+            "playbook_presigned_by_quorum".to_string(),
+            EvalVal::Bool(ctx.playbook_presigned_by_quorum),
+        );
+        m.insert(
+            "playbook_trigger_conditions_met".to_string(),
+            EvalVal::Bool(ctx.playbook_trigger_conditions_met),
+        );
+        m.insert(
+            "playbook_action_reversible".to_string(),
+            EvalVal::Bool(ctx.playbook_action_reversible),
+        );
+        m.insert(
+            "quorum_service_verified".to_string(),
+            EvalVal::Bool(ctx.quorum_service_verified),
+        );
+        m.insert(
+            "quorum_distinct_signers".to_string(),
+            EvalVal::Int(ctx.quorum_distinct_signers as i64),
+        );
+        m.insert(
+            "quorum_all_signers_tier0_ic".to_string(),
+            EvalVal::Bool(ctx.quorum_all_signers_tier0_ic),
+        );
+        m
+    }
+
+    fn match_principal(constraint: &EntityMatch, principal: &str) -> bool {
+        match constraint {
+            EntityMatch::Any => true,
+            EntityMatch::Eq { id, .. } | EntityMatch::In { id, .. } => {
+                principal == id
+                    || principal == format!("SOAR::ReasoningEngine::\"{id}\"")
+                    || principal.starts_with(id)
+            }
+            EntityMatch::InSet(set) => set
+                .iter()
+                .any(|(_, id)| principal == id || principal.starts_with(id)),
+        }
+    }
+
+    fn match_action(constraint: &EntityMatch, action: SoarAction) -> bool {
+        let name = action.as_cedar_name();
+        match constraint {
+            EntityMatch::Any => true,
+            EntityMatch::Eq { id, .. } | EntityMatch::In { id, .. } => id == name,
+            EntityMatch::InSet(set) => set.iter().any(|(_, id)| id == name),
+        }
+    }
+
+    fn match_resource(constraint: &EntityMatch, resource_is_tier0: bool) -> bool {
+        match constraint {
+            EntityMatch::Any => true,
+            EntityMatch::In { entity_type, id } | EntityMatch::Eq { entity_type, id } => {
+                entity_type == "AssetGroup" && id == "Tier0_ControlPlane" && resource_is_tier0
+            }
+            EntityMatch::InSet(set) => set.iter().any(|(et, id)| {
+                et == "AssetGroup" && id == "Tier0_ControlPlane" && resource_is_tier0
+            }),
+        }
+    }
+
+    /// Evaluates `(principal, action, resource, TCB context)` strictly by interpreting the parsed
+    /// Cedar AST statements with forbid-overrides-permit default-deny semantics.
     pub fn evaluate(
         &self,
         principal: &str,
@@ -117,106 +266,49 @@ impl CedarPolicyEngine {
         ctx: &CedarTcbContext,
         rollout_mode: AutonomyRolloutMode,
     ) -> CedarDecision {
+        let ctx_map = Self::context_to_map(ctx);
         let mut matched_forbids = Vec::new();
         let mut matched_permits = Vec::new();
 
-        // Only principals in SOAR::ReasoningEngine::"ProductionTriageFleet" are matched by Track A policies
-        let in_fleet = principal == "SOAR::ReasoningEngine::\"ProductionTriageFleet\""
-            || principal.starts_with("ProductionTriageFleet");
-
-        if in_fleet {
-            // Policy 1 (FORBID): Strict Fail-Closed Auto-Closure Guardrail
-            if action == SoarAction::AutoCloseSituation {
-                let unless_ok = ctx.reach_status == "UNREACHABLE"
-                    && ctx.all_relevant_sources_fresh
-                    && !ctx.open_d4_in_region
-                    && ctx.trust_edge_age_hours >= 72
-                    && !ctx.actor_probationary
-                    && !ctx.canary_touched
-                    && ctx.model_triage_class_benign
-                    && ctx.calibrator_score_bp >= 9500
-                    && ctx.calibrator_ci_width_bp <= 800;
-                if !unless_ok {
-                    matched_forbids.push("policy1_forbid_auto_close_guardrail".to_string());
-                }
-                if ctx.model_triage_class_benign {
-                    matched_permits.push("policy1_permit_auto_close".to_string());
-                }
-            }
-
-            // Policy 2 (PERMIT): Autonomous Reversible-First Containment (Non-Tier-0, Velocity Bounded)
-            if matches!(
-                action,
-                SoarAction::ThrottleIntegrationEgress
-                    | SoarAction::EmitCaepSessionRevoked
-                    | SoarAction::RevokeOAuthClient
-                    | SoarAction::FreezeOidcTrustMutations
-            ) {
-                let when_ok = ctx.model_triage_class_tp
-                    && ctx.calibrator_score_bp >= 9400
-                    && ctx.calibrator_ci_width_bp <= 1000
-                    && ctx.partition_actions_5m < ctx.partition_action_budget_5m
-                    && ctx.global_actions_5m < ctx.global_action_ceiling_5m
-                    && !ctx.resource_is_tier0_control_plane;
-                if when_ok {
-                    matched_permits.push("policy2_permit_reversible_containment".to_string());
-                }
-            }
-
-            // Policy 3 (PERMIT): Autonomous Unauthorized Path Reversion (D1 ClickOps Non-Tier-0 Only)
-            if action == SoarAction::RevertEdgeCreation {
-                let when_ok = ctx.trigger_d1
-                    && !ctx.tcb_change_authorized
-                    && ctx.revert_is_reversible
-                    && ctx.calibrator_score_bp >= 9400
-                    && ctx.partition_actions_5m < ctx.partition_action_budget_5m
-                    && ctx.global_actions_5m < ctx.global_action_ceiling_5m
-                    && !ctx.resource_is_tier0_control_plane;
-                if when_ok {
-                    matched_permits.push("policy3_permit_revert_clickops".to_string());
-                }
-            }
-
-            // Policy 4 (PERMIT): Advisory Path Remediation PR (Always Allowed)
-            if action == SoarAction::OpenPathRemediationPR {
-                matched_permits.push("policy4_permit_open_remediation_pr".to_string());
-            }
-
-            // Policy 5 (PERMIT): Tier-0 Pre-Signed Reversible Break-Glass Playbooks
-            if action == SoarAction::ExecuteTier0Playbook && ctx.resource_is_tier0_control_plane {
-                let when_ok = ctx.playbook_presigned_by_quorum
-                    && ctx.playbook_trigger_conditions_met
-                    && ctx.playbook_action_reversible
-                    && ctx.global_actions_5m < ctx.global_action_ceiling_5m;
-                if when_ok {
-                    matched_permits.push("policy5_permit_tier0_presigned_playbook".to_string());
-                }
-            }
-
-            // Policy 6 (FORBID): Hard Tier-0 Control-Plane Immunity Lock (2-of-N FIDO2 Quorum Required)
-            if ctx.resource_is_tier0_control_plane
-                && matches!(
-                    action,
-                    SoarAction::IsolateComputeHost
-                        | SoarAction::RevokeIdentityGlobal
-                        | SoarAction::EmitCaepSessionRevoked
-                )
+        for stmt in &self.policies {
+            if !Self::match_principal(&stmt.principal, principal)
+                || !Self::match_action(&stmt.action, action)
+                || !Self::match_resource(&stmt.resource, ctx.resource_is_tier0_control_plane)
             {
-                let unless_quorum = ctx.quorum_service_verified
-                    && ctx.quorum_distinct_signers >= 2
-                    && ctx.quorum_all_signers_tier0_ic;
-                if !unless_quorum {
-                    matched_forbids.push("policy6_forbid_tier0_immunity_lock".to_string());
+                continue;
+            }
+
+            let cond_satisfied = match &stmt.condition {
+                None => true,
+                Some((kind, expr)) => {
+                    match eval_expr(expr, &ctx_map, ctx.resource_is_tier0_control_plane) {
+                        Ok(EvalVal::Bool(b)) => match kind {
+                            ConditionKind::When => b,
+                            ConditionKind::Unless => !b,
+                        },
+                        // Fail closed on any evaluation error!
+                        _ => stmt.effect == AstEffect::Forbid,
+                    }
+                }
+            };
+
+            if cond_satisfied {
+                match stmt.effect {
+                    AstEffect::Forbid => matched_forbids.push(stmt.id.clone()),
+                    AstEffect::Permit => matched_permits.push(stmt.id.clone()),
                 }
             }
         }
 
         // Gate 3 TRE-Gated Autonomy Rollout Envelope check (§3.6 Gate 3)
         let rollout_allows = match rollout_mode {
-            AutonomyRolloutMode::ObserveOnlyShadow => true, // Simulated only
+            AutonomyRolloutMode::ObserveOnlyShadow => true,
             AutonomyRolloutMode::Phase3AStabilization => matches!(
                 action,
-                SoarAction::OpenPathRemediationPR | SoarAction::AutoCloseSituation
+                SoarAction::OpenPathRemediationPR
+                    | SoarAction::AutoCloseSituation
+                    | SoarAction::EscalateHumanTier0Ic
+                    | SoarAction::EscalateIngestionOncall
             ),
             AutonomyRolloutMode::Phase3BConvergence => matches!(
                 action,
@@ -227,6 +319,8 @@ impl CedarPolicyEngine {
                     | SoarAction::RevokeOAuthClient
                     | SoarAction::FreezeOidcTrustMutations
                     | SoarAction::RevertEdgeCreation
+                    | SoarAction::EscalateHumanTier0Ic
+                    | SoarAction::EscalateIngestionOncall
             ),
             AutonomyRolloutMode::Phase3CSteadyState => true,
         };
@@ -235,24 +329,26 @@ impl CedarPolicyEngine {
             matched_forbids.push(format!("gate3_rollout_envelope_{rollout_mode:?}"));
         }
 
-        // Cedar Core Semantics: Forbid ALWAYS overrides Permit; default is Deny.
         let (effect, matched_policy_ids, rationale) = if !matched_forbids.is_empty() {
             (
                 CedarEffect::Deny,
                 matched_forbids.clone(),
-                format!("Denied by explicit forbid policy: {:?}", matched_forbids),
+                format!(
+                    "Denied by parsed Cedar forbid policy: {:?}",
+                    matched_forbids
+                ),
             )
         } else if !matched_permits.is_empty() {
             (
                 CedarEffect::Permit,
                 matched_permits.clone(),
-                format!("Permitted by policy: {:?}", matched_permits),
+                format!("Permitted by parsed Cedar policy: {:?}", matched_permits),
             )
         } else {
             (
                 CedarEffect::Deny,
                 vec![],
-                "Default deny: no Cedar permit policy satisfied".to_string(),
+                "Default deny: no parsed Cedar permit policy satisfied".to_string(),
             )
         };
 
@@ -267,6 +363,7 @@ impl CedarPolicyEngine {
             policy_bundle_sha256: self.policy_sha256.clone(),
             evaluated_at: Utc::now(),
             rationale,
+            evaluated_context: ctx.clone(),
         }
     }
 }

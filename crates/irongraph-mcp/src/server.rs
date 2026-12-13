@@ -85,10 +85,16 @@ impl McpSessionRuntime {
         }
 
         let result = match tool_name {
-            "opengraph.get_node_neighborhood" => self.tool_get_node_neighborhood(args, alias_map, stores),
-            "opengraph.check_tier0_chokepoints" => self.tool_check_tier0_chokepoints(args, alias_map, stores),
+            "opengraph.get_node_neighborhood" => {
+                self.tool_get_node_neighborhood(args, alias_map, stores)
+            }
+            "opengraph.check_tier0_chokepoints" => {
+                self.tool_check_tier0_chokepoints(args, alias_map, stores)
+            }
             "ocsf.get_actor_timeline" => self.tool_get_actor_timeline(args, alias_map, stores),
-            "idp.get_oauth_grant_metadata" => self.tool_get_oauth_grant_metadata(args, alias_map, stores),
+            "idp.get_oauth_grant_metadata" => {
+                self.tool_get_oauth_grant_metadata(args, alias_map, stores)
+            }
             "apm.get_entity_baseline" => self.tool_get_entity_baseline(args, alias_map, stores),
             "graph.get_edge_provenance" => self.tool_get_edge_provenance(args, alias_map, stores),
             "pipeline.get_source_health" => self.tool_get_source_health(args, alias_map, stores),

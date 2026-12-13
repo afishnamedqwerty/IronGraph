@@ -25,10 +25,23 @@ impl IsotonicCalibrator {
             .collect();
         sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
 
+        // Pool identical x-scores BEFORE PAVA so tied scores are 100% permutation-invariant!
+        let mut pooled: Vec<(f64, usize, f64, f64)> = Vec::with_capacity(sorted.len());
+        for (x, y) in sorted {
+            if let Some(last) = pooled.last_mut() {
+                if (x - last.3).abs() <= 1e-12 {
+                    last.0 += y;
+                    last.1 += 1;
+                    continue;
+                }
+            }
+            pooled.push((y, 1, x, x));
+        }
+
         // Each block stores (sum_y, count, min_x, max_x)
-        let mut blocks: Vec<(f64, usize, f64, f64)> = Vec::with_capacity(sorted.len());
-        for (x, y) in &sorted {
-            blocks.push((*y, 1, *x, *x));
+        let mut blocks: Vec<(f64, usize, f64, f64)> = Vec::with_capacity(pooled.len());
+        for blk in pooled {
+            blocks.push(blk);
             while blocks.len() >= 2 {
                 let n = blocks.len();
                 let prev_mean = blocks[n - 2].0 / blocks[n - 2].1 as f64;

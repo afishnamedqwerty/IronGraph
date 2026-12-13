@@ -78,7 +78,9 @@ impl DualAdjudicationFlywheel {
             .get_mut(feedback_id)
             .ok_or_else(|| anyhow::anyhow!("feedback '{feedback_id}' not found"))?;
         if rec.primary_analyst_id == second_analyst_id {
-            anyhow::bail!("Dual-adjudication violation: second analyst must differ from primary analyst");
+            anyhow::bail!(
+                "Dual-adjudication violation: second analyst must differ from primary analyst"
+            );
         }
         rec.second_analyst_id = Some(second_analyst_id.to_string());
         rec.dual_confirmed = true;
@@ -109,7 +111,10 @@ impl DualAdjudicationFlywheel {
         if audits.is_empty() {
             return None;
         }
-        let ok = audits.iter().filter(|r| r.model_matched_ground_truth).count();
+        let ok = audits
+            .iter()
+            .filter(|r| r.model_matched_ground_truth)
+            .count();
         Some(ok as f64 / audits.len() as f64)
     }
 }

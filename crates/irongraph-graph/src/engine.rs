@@ -8,7 +8,7 @@ use irongraph_contracts::{
     CollectorModelsRegistry, EdgeSemanticsRegistry, FreshnessRegistry, ReachabilityStatus,
     Tier0Reachability, Tier0Registry,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
 /// Live Cross-Domain BloodHound OpenGraph CDC Engine + Dual-Mode Reachability & Min-Cut Engine (§1.3).
@@ -24,17 +24,23 @@ pub struct OpenGraphEngine {
     edges: HashMap<String, OpenGraphEdge>,
     out_edges: HashMap<String, HashSet<String>>,
     in_edges: HashMap<String, HashSet<String>>,
+    /// Monotonic graph revision incremented on every committed topology change.
+    graph_revision: u64,
+    /// Deletion tombstones (`edge_id` -> highest deleted `event_version`) preventing stale creation replays.
+    deleted_edge_versions: HashMap<String, u64>,
 
     /// Per-source freshness and D4 status governing deterministic `UNKNOWN_STALE` overrides.
     source_freshness: HashMap<String, SourceFreshnessState>,
     /// Last computed global Tier-0 minimum edge cut.
     global_min_cut_edges: HashSet<String>,
     global_min_cut_cardinality: usize,
-    /// Append-only mutation history for `graph.diff_since`.
-    mutations: Vec<GraphMutationRecord>,
+    /// Append-only bounded mutation history for `graph.diff_since`.
+    mutations: VecDeque<GraphMutationRecord>,
     /// Active & observed synthetic canary edges for STDL & D4.
     canaries: HashMap<String, SyntheticCanaryRecord>,
 }
+
+const MAX_MUTATION_HISTORY: usize = 50_000;
 
 impl OpenGraphEngine {
     pub fn new(
@@ -45,7 +51,7 @@ impl OpenGraphEngine {
     ) -> Self {
         let horizon = esr.horizon;
         let mut source_freshness = HashMap::new();
-        for (src, _) in &freshness.sources {
+        for src in freshness.sources.keys() {
             source_freshness.insert(
                 src.clone(),
                 SourceFreshnessState {
@@ -68,12 +74,18 @@ impl OpenGraphEngine {
             edges: HashMap::new(),
             out_edges: HashMap::new(),
             in_edges: HashMap::new(),
+            graph_revision: 0,
+            deleted_edge_versions: HashMap::new(),
             source_freshness,
             global_min_cut_edges: HashSet::new(),
             global_min_cut_cardinality: 0,
-            mutations: Vec::new(),
+            mutations: VecDeque::new(),
             canaries: HashMap::new(),
         }
+    }
+
+    pub fn graph_revision(&self) -> u64 {
+        self.graph_revision
     }
 
     pub fn node_count(&self) -> usize {
@@ -100,6 +112,36 @@ impl OpenGraphEngine {
         self.edges.values()
     }
 
+    pub fn deleted_tombstones(&self) -> &HashMap<String, u64> {
+        &self.deleted_edge_versions
+    }
+
+    pub fn restore_tombstone(&mut self, edge_id: String, version: u64) {
+        self.deleted_edge_versions.insert(edge_id, version);
+    }
+
+    /// Resolves a canonical or provider-prefixed node ID against the graph deterministically.
+    pub fn resolve_existing_node_id(
+        &self,
+        canonical_id: Option<&str>,
+        source: &str,
+        native_id: &str,
+    ) -> Option<String> {
+        if let Some(cid) = canonical_id {
+            if self.nodes.contains_key(cid) {
+                return Some(cid.to_string());
+            }
+        }
+        let prefixed = format!("{source}:{native_id}");
+        if self.nodes.contains_key(&prefixed) {
+            return Some(prefixed);
+        }
+        if self.nodes.contains_key(native_id) {
+            return Some(native_id.to_string());
+        }
+        None
+    }
+
     pub fn is_tier0(&self, node_id: &str) -> bool {
         self.nodes
             .get(node_id)
@@ -108,11 +150,14 @@ impl OpenGraphEngine {
     }
 
     pub fn tier0_node_ids(&self) -> Vec<String> {
-        self.nodes
+        let mut ids: Vec<String> = self
+            .nodes
             .values()
             .filter(|n| self.tier0.is_tier0_node(&n.kinds))
             .map(|n| n.id.clone())
-            .collect()
+            .collect();
+        ids.sort();
+        ids
     }
 
     pub fn global_min_cut(&self) -> (usize, &HashSet<String>) {
@@ -126,9 +171,16 @@ impl OpenGraphEngine {
         in_c + out_c
     }
 
-    /// Idempotent OpenGraph node upsert. Newly created non-Tier-0 nodes start as `PENDING`
-    /// until the next unbounded sweep completes (§1.1, §1.3.4).
-    pub fn upsert_node(&mut self, mut node: OpenGraphNode) {
+    fn push_mutation(&mut self, rec: GraphMutationRecord) {
+        if self.mutations.len() >= MAX_MUTATION_HISTORY {
+            self.mutations.pop_front();
+        }
+        self.mutations.push_back(rec);
+    }
+
+    /// Idempotent OpenGraph node upsert. Recomputes reachability immediately if Tier-0 classification
+    /// changes (e.g., late promotion of a placeholder node to `Tier0Asset` or demotion) and returns deltas.
+    pub fn upsert_node(&mut self, mut node: OpenGraphNode) -> Vec<ReachabilityDeltaEvent> {
         if node.kinds.is_empty() {
             node.kinds.push("Principal".to_string());
         } else if node.kinds.len() > 3 {
@@ -137,7 +189,15 @@ impl OpenGraphEngine {
         let is_t0 = self.tier0.is_tier0_node(&node.kinds);
         let node_id = node.id.clone();
 
-        if !self.nodes.contains_key(&node_id) {
+        let prev_is_t0 = self
+            .nodes
+            .get(&node_id)
+            .map(|existing| self.tier0.is_tier0_node(&existing.kinds));
+
+        if let Some(existing) = self.nodes.get(&node_id) {
+            node.tier0_reachability = existing.tier0_reachability.clone();
+            node.choke_point_centrality = existing.choke_point_centrality;
+        } else {
             node.tier0_reachability = Tier0Reachability {
                 status: if is_t0 {
                     ReachabilityStatus::ReachableWithinHorizon
@@ -152,13 +212,26 @@ impl OpenGraphEngine {
                 inputs_max_source_lag_s: 0,
                 stale_blocking_sources: Vec::new(),
             };
-        } else if let Some(existing) = self.nodes.get(&node_id) {
-            // Preserve materialized reachability on metadata upsert
-            node.tier0_reachability = existing.tier0_reachability.clone();
         }
 
+        let tier0_changed = match prev_is_t0 {
+            Some(old_t0) => old_t0 != is_t0,
+            None => is_t0,
+        };
+        let has_incident_edges = self
+            .in_edges
+            .get(&node_id)
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+            || self
+                .out_edges
+                .get(&node_id)
+                .map(|s| !s.is_empty())
+                .unwrap_or(false);
+
         self.nodes.insert(node_id.clone(), node);
-        self.mutations.push(GraphMutationRecord {
+        self.graph_revision += 1;
+        self.push_mutation(GraphMutationRecord {
             mutation_id: format!("mut_{}", Uuid::new_v4().simple()),
             operation: "NODE_UPSERT".to_string(),
             timestamp: Utc::now(),
@@ -169,26 +242,65 @@ impl OpenGraphEngine {
             edge_kind: None,
             producing_collector: None,
         });
+
+        if tier0_changed && has_incident_edges {
+            self.recompute_reachability_and_mincut(None, true, false)
+        } else {
+            Vec::new()
+        }
     }
 
-    /// Idempotent event-versioned CDC edge upsert + incremental horizon-bounded reverse BFS (§1.3.4).
-    /// Returns all `graph.reachability.delta.v1` transitions triggered by this commit.
+    /// Idempotent event-versioned CDC edge upsert + exact reverse-BFS reachability recomputation (§1.3.4).
+    /// - Rejects stale/duplicate versions (`event_version <= existing.event_version`) and post-deletion replays (`<= tombstone`).
+    /// - Atomically cleans old adjacency indexes if endpoints change on a higher version.
+    /// - Enforces ESR control-edge semantics authoritatively (unknown kinds default non-control).
     pub fn upsert_edge(&mut self, mut edge: OpenGraphEdge) -> Vec<ReachabilityDeltaEvent> {
-        // Idempotent event-version guard
-        if let Some(existing) = self.edges.get(&edge.edge_id) {
-            if edge.event_version > 0 && edge.event_version < existing.event_version {
+        let incoming_ver = edge.event_version.max(1);
+        edge.event_version = incoming_ver;
+
+        // 1. Deletion tombstone guard: reject replayed creations at or below deleted version
+        if let Some(&del_ver) = self.deleted_edge_versions.get(&edge.edge_id) {
+            if incoming_ver <= del_ver {
                 return Vec::new();
             }
         }
 
-        // Enforce ESR control and lineage semantics if not explicitly set
+        // 2. Enforce authoritative ESR control & lineage semantics (never trust caller for unknown kinds)
         if let Some(spec) = self.esr.get_edge(&edge.kind) {
             edge.is_control_edge = spec.is_control_edge;
             edge.lineage_class = spec.lineage_class;
             edge.registry_version = self.esr.registry_version.clone();
+        } else {
+            edge.is_control_edge = false;
         }
 
-        // Record canary observation latency if this edge is a scheduled synthetic canary
+        // 3. Idempotent monotonic version guard & atomic endpoint re-indexing
+        let mut topology_changed = true;
+        let mut old_was_control = false;
+        if let Some(existing) = self.edges.get(&edge.edge_id) {
+            if incoming_ver <= existing.event_version {
+                return Vec::new();
+            }
+            old_was_control = existing.is_control_edge;
+            let same_topology = existing.start == edge.start
+                && existing.end == edge.end
+                && existing.is_control_edge == edge.is_control_edge;
+            if same_topology {
+                topology_changed = false;
+            } else {
+                // Atomically remove stale adjacency index entries for old endpoints
+                let old_start = existing.start.clone();
+                let old_end = existing.end.clone();
+                if let Some(s) = self.out_edges.get_mut(&old_start) {
+                    s.remove(&edge.edge_id);
+                }
+                if let Some(s) = self.in_edges.get_mut(&old_end) {
+                    s.remove(&edge.edge_id);
+                }
+            }
+        }
+
+        // 4. Record canary observation latency if this edge is a scheduled synthetic canary
         if let Some(canary) = self.canaries.get_mut(&edge.edge_id) {
             if canary.observed_in_graph_at.is_none() {
                 let now = Utc::now();
@@ -219,7 +331,8 @@ impl OpenGraphEngine {
             .entry(end.clone())
             .or_default()
             .insert(edge_id.clone());
-        self.mutations.push(GraphMutationRecord {
+        self.graph_revision += 1;
+        self.push_mutation(GraphMutationRecord {
             mutation_id: format!("mut_{}", Uuid::new_v4().simple()),
             operation: "EDGE_UPSERT".to_string(),
             timestamp: Utc::now(),
@@ -232,26 +345,40 @@ impl OpenGraphEngine {
         });
         self.edges.insert(edge_id.clone(), edge);
 
-        if is_ctrl {
-            self.recompute_reachability_and_mincut(Some(edge_id), false)
+        // Fast path: metadata-only version update with identical endpoints & control flag skips O(V+E) recompute
+        if !topology_changed {
+            return Vec::new();
+        }
+
+        if is_ctrl || old_was_control {
+            // Exact unbounded reverse BFS + min-cut (fast O(V+E), captures 6+ hop BEYOND_HORIZON immediately!)
+            // Expensive O(V*(V+E)) Brandes centrality is deferred to run_unbounded_sweep().
+            self.recompute_reachability_and_mincut(Some(edge_id), true, false)
         } else {
             Vec::new()
         }
     }
 
-    /// CDC edge deletion + dirty-subgraph reverse-BFS recomputation (§1.3.4, §1.7 CDC-confirmed closure).
+    /// CDC edge deletion + deletion tombstone + exact unbounded recomputation (§1.3.4, §1.7 CDC-confirmed closure).
     pub fn delete_edge(&mut self, edge_id: &str) -> Vec<ReachabilityDeltaEvent> {
         let removed = match self.edges.remove(edge_id) {
             Some(e) => e,
             None => return Vec::new(),
         };
+        let tomb_ver = removed.event_version.max(1);
+        self.deleted_edge_versions
+            .entry(edge_id.to_string())
+            .and_modify(|v| *v = (*v).max(tomb_ver))
+            .or_insert(tomb_ver);
+
         if let Some(s) = self.out_edges.get_mut(&removed.start) {
             s.remove(edge_id);
         }
         if let Some(s) = self.in_edges.get_mut(&removed.end) {
             s.remove(edge_id);
         }
-        self.mutations.push(GraphMutationRecord {
+        self.graph_revision += 1;
+        self.push_mutation(GraphMutationRecord {
             mutation_id: format!("mut_{}", Uuid::new_v4().simple()),
             operation: "EDGE_DELETE".to_string(),
             timestamp: Utc::now(),
@@ -264,21 +391,19 @@ impl OpenGraphEngine {
         });
 
         if removed.is_control_edge {
-            // Run full unbounded recomputation on deletion so formerly reachable nodes cleanly confirm UNREACHABLE.
-            self.recompute_reachability_and_mincut(Some(edge_id.to_string()), true)
+            self.recompute_reachability_and_mincut(Some(edge_id.to_string()), true, false)
         } else {
             Vec::new()
         }
     }
 
-    /// Runs the 15-minute Unbounded Reachability + Global Tier-0 Min-Cut Sweep (§1.3.4).
-    /// Resolves all `PENDING` nodes cleanly into `REACHABLE_WITHIN_HORIZON`, `BEYOND_HORIZON`, or `UNREACHABLE`,
-    /// applying deterministic per-source `UNKNOWN_STALE` overrides.
+    /// Runs the 15-minute Unbounded Reachability + Global Tier-0 Min-Cut + Brandes Centrality Sweep (§1.3.4).
     pub fn run_unbounded_sweep(&mut self) -> Vec<ReachabilityDeltaEvent> {
-        self.recompute_reachability_and_mincut(None, true)
+        self.recompute_reachability_and_mincut(None, true, true)
     }
 
-    /// Updates live source freshness / open D4 state and immediately re-applies `UNKNOWN_STALE` overrides.
+    /// Updates live source freshness / open D4 state (preserving/merging active faults rather than overwriting)
+    /// and immediately re-applies `UNKNOWN_STALE` overrides.
     pub fn update_source_freshness(
         &mut self,
         source: impl Into<String>,
@@ -287,17 +412,62 @@ impl OpenGraphEngine {
         canary_missed: bool,
     ) -> Vec<ReachabilityDeltaEvent> {
         let src = source.into();
-        self.source_freshness.insert(
-            src.clone(),
-            SourceFreshnessState {
-                source: src,
-                current_lag_s,
+        let entry =
+            self.source_freshness
+                .entry(src.clone())
+                .or_insert_with(|| SourceFreshnessState {
+                    source: src,
+                    current_lag_s: 0,
+                    last_poll_at: Utc::now(),
+                    open_d4_situations: Vec::new(),
+                    canary_missed: false,
+                });
+        entry.current_lag_s = current_lag_s;
+        entry.last_poll_at = Utc::now();
+        entry.canary_missed = entry.canary_missed || canary_missed;
+        let mut merged: BTreeSet<String> = entry.open_d4_situations.iter().cloned().collect();
+        for d4 in open_d4_situations {
+            merged.insert(d4);
+        }
+        entry.open_d4_situations = merged.into_iter().collect();
+        self.recompute_reachability_and_mincut(None, true, false)
+    }
+
+    /// Records observed event delivery lag from live telemetry ingestion without clearing active faults.
+    pub fn record_observed_source_lag(
+        &mut self,
+        source: &str,
+        lag_s: u64,
+    ) -> Vec<ReachabilityDeltaEvent> {
+        let entry = self
+            .source_freshness
+            .entry(source.to_string())
+            .or_insert_with(|| SourceFreshnessState {
+                source: source.to_string(),
+                current_lag_s: 0,
                 last_poll_at: Utc::now(),
-                open_d4_situations,
-                canary_missed,
-            },
-        );
-        self.recompute_reachability_and_mincut(None, true)
+                open_d4_situations: Vec::new(),
+                canary_missed: false,
+            });
+        entry.current_lag_s = entry.current_lag_s.max(lag_s);
+        entry.last_poll_at = Utc::now();
+        let bound = self.freshness.bound_for(source);
+        if entry.current_lag_s > bound {
+            self.recompute_reachability_and_mincut(None, true, false)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Clears resolved D4 faults and resets source lag once collector health recovers.
+    pub fn resolve_source_faults(&mut self, source: &str) -> Vec<ReachabilityDeltaEvent> {
+        if let Some(entry) = self.source_freshness.get_mut(source) {
+            entry.current_lag_s = 0;
+            entry.last_poll_at = Utc::now();
+            entry.open_d4_situations.clear();
+            entry.canary_missed = false;
+        }
+        self.recompute_reachability_and_mincut(None, true, false)
     }
 
     pub fn source_freshness_state(&self, source: &str) -> Option<&SourceFreshnessState> {
@@ -312,16 +482,25 @@ impl OpenGraphEngine {
 
     pub fn is_source_stale(&self, source: &str) -> bool {
         let bound = self.freshness.bound_for(source);
+        let now = Utc::now();
         match self.source_freshness.get(source) {
             Some(st) => {
-                st.current_lag_s > bound || !st.open_d4_situations.is_empty() || st.canary_missed
+                let poll_age_s = (now - st.last_poll_at).num_seconds().max(0) as u64;
+                st.current_lag_s > bound
+                    || poll_age_s > bound
+                    || !st.open_d4_situations.is_empty()
+                    || st.canary_missed
             }
             None => false,
         }
     }
 
     /// Registers a scheduled synthetic canary edge creation for STDL tracking (§1.3.3).
-    pub fn register_synthetic_canary(&mut self, source: &str, edge_id: &str) -> SyntheticCanaryRecord {
+    pub fn register_synthetic_canary(
+        &mut self,
+        source: &str,
+        edge_id: &str,
+    ) -> SyntheticCanaryRecord {
         let sla = self
             .collectors
             .by_source(source)
@@ -351,16 +530,126 @@ impl OpenGraphEngine {
             .collect()
     }
 
-    /// Core Reverse-BFS + Global Min-Cut + Freshness `UNKNOWN_STALE` materialization.
+    /// Finds one deterministic representative node from every source Strongly Connected Component (SCC)
+    /// among reachable non-Tier-0 nodes (zero incoming control edges from outside the SCC).
+    /// Captures both 0-indegree principals AND isolated source cycles (e.g. C <-> D -> T).
+    fn compute_source_scc_representatives(
+        &self,
+        reachable_non_t0: &HashSet<String>,
+    ) -> Vec<String> {
+        if reachable_non_t0.is_empty() {
+            return Vec::new();
+        }
+        let mut nodes: Vec<&str> = reachable_non_t0.iter().map(|s| s.as_str()).collect();
+        nodes.sort_unstable();
+
+        // Kosaraju pass 1: finish order on forward graph restricted to reachable_non_t0
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut order: Vec<&str> = Vec::with_capacity(nodes.len());
+
+        for &start in &nodes {
+            if visited.contains(start) {
+                continue;
+            }
+            let mut stack: Vec<(&str, bool)> = vec![(start, false)];
+            while let Some((u, expanded)) = stack.pop() {
+                if expanded {
+                    order.push(u);
+                    continue;
+                }
+                if !visited.insert(u) {
+                    continue;
+                }
+                stack.push((u, true));
+                if let Some(eids) = self.out_edges.get(u) {
+                    for eid in eids {
+                        if let Some(e) = self.edges.get(eid) {
+                            if e.is_control_edge
+                                && reachable_non_t0.contains(&e.end)
+                                && !visited.contains(e.end.as_str())
+                            {
+                                stack.push((e.end.as_str(), false));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Kosaraju pass 2: assign SCC IDs on reverse graph
+        let mut comp_id: HashMap<&str, usize> = HashMap::new();
+        let mut comps: Vec<Vec<&str>> = Vec::new();
+        for &u in order.iter().rev() {
+            if comp_id.contains_key(u) {
+                continue;
+            }
+            let cid = comps.len();
+            let mut members = Vec::new();
+            let mut q = VecDeque::new();
+            comp_id.insert(u, cid);
+            q.push_back(u);
+            while let Some(v) = q.pop_front() {
+                members.push(v);
+                if let Some(eids) = self.in_edges.get(v) {
+                    for eid in eids {
+                        if let Some(e) = self.edges.get(eid) {
+                            if e.is_control_edge
+                                && reachable_non_t0.contains(&e.start)
+                                && !comp_id.contains_key(e.start.as_str())
+                            {
+                                comp_id.insert(e.start.as_str(), cid);
+                                q.push_back(e.start.as_str());
+                            }
+                        }
+                    }
+                }
+            }
+            members.sort_unstable();
+            comps.push(members);
+        }
+
+        // Source SCCs have zero incoming control edges from any different SCC
+        let mut scc_has_incoming = vec![false; comps.len()];
+        for &u in &nodes {
+            let cu = comp_id[u];
+            if let Some(eids) = self.out_edges.get(u) {
+                for eid in eids {
+                    if let Some(e) = self.edges.get(eid) {
+                        if e.is_control_edge {
+                            if let Some(&cv) = comp_id.get(e.end.as_str()) {
+                                if cu != cv {
+                                    scc_has_incoming[cv] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut reps = Vec::new();
+        for (cid, members) in comps.into_iter().enumerate() {
+            if !scc_has_incoming[cid] {
+                if let Some(&rep) = members.first() {
+                    reps.push(rep.to_string());
+                }
+            }
+        }
+        reps.sort();
+        reps
+    }
+
+    /// Core Reverse-BFS + Source-SCC Global Min-Cut + Freshness `UNKNOWN_STALE` materialization.
     fn recompute_reachability_and_mincut(
         &mut self,
         causing_edge_id: Option<String>,
         unbounded: bool,
+        compute_centrality: bool,
     ) -> Vec<ReachabilityDeltaEvent> {
         let tier0_ids = self.tier0_node_ids();
         let tier0_set: HashSet<String> = tier0_ids.iter().cloned().collect();
 
-        // Reverse BFS from all Tier-0 targets along `is_control_edge == true`
+        // Reverse BFS from all sorted Tier-0 targets along `is_control_edge == true`
         // dist[node] = (hops, nearest_tier0_id, max_path_lag_s, stale_sources_on_path)
         let mut dist: HashMap<String, (usize, String, u64, HashSet<String>)> = HashMap::new();
         let mut queue = VecDeque::new();
@@ -403,51 +692,45 @@ impl OpenGraphEngine {
                             .max(edge.source_lag_at_commit_s)
                             .max(source_live_lag);
 
-                        let should_update = match dist.get(&edge.start) {
-                            None => true,
-                            Some((prev_d, _, _, _)) => next_d < *prev_d,
-                        };
-                        if should_update {
-                            dist.insert(
-                                edge.start.clone(),
-                                (next_d, nearest_t0.clone(), next_lag, next_stale),
-                            );
-                            queue.push_back(edge.start.clone());
+                        match dist.get_mut(&edge.start) {
+                            None => {
+                                dist.insert(
+                                    edge.start.clone(),
+                                    (next_d, nearest_t0.clone(), next_lag, next_stale),
+                                );
+                                queue.push_back(edge.start.clone());
+                            }
+                            Some((prev_d, prev_t0, prev_lag, prev_stale)) => {
+                                if next_d < *prev_d {
+                                    *prev_d = next_d;
+                                    *prev_t0 = nearest_t0.clone();
+                                    *prev_lag = next_lag;
+                                    *prev_stale = next_stale;
+                                    queue.push_back(edge.start.clone());
+                                } else if next_d == *prev_d {
+                                    // Deterministic tie-break + merge stale dependencies across equal-cost shortest paths
+                                    if nearest_t0 < *prev_t0 {
+                                        *prev_t0 = nearest_t0.clone();
+                                    }
+                                    *prev_lag = (*prev_lag).max(next_lag);
+                                    for s in next_stale {
+                                        prev_stale.insert(s);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Compute global Tier-0 minimum edge cut across all reachable non-Tier-0 entry principals
-        let entry_principals: Vec<String> = self
-            .nodes
+        // Compute global Tier-0 minimum edge cut across all source SCCs of reachable non-Tier-0 nodes
+        let reachable_non_t0: HashSet<String> = dist
             .keys()
-            .filter(|id| {
-                !tier0_set.contains(*id)
-                    && dist.contains_key(*id)
-                    && self
-                        .in_edges
-                        .get(*id)
-                        .map(|inc| {
-                            inc.iter()
-                                .filter_map(|e| self.edges.get(e))
-                                .all(|e| !e.is_control_edge)
-                        })
-                        .unwrap_or(true)
-            })
+            .filter(|id| !tier0_set.contains(*id))
             .cloned()
             .collect();
-
-        // If cycles exist so no pure entry node has 0 in-degree, use all reachable non-Tier-0 nodes
-        let mincut_sources = if entry_principals.is_empty() {
-            dist.keys()
-                .filter(|id| !tier0_set.contains(*id))
-                .cloned()
-                .collect::<Vec<_>>()
-        } else {
-            entry_principals
-        };
+        let mincut_sources = self.compute_source_scc_representatives(&reachable_non_t0);
 
         let control_edges_tuples: Vec<(String, String, String)> = self
             .edges
@@ -461,13 +744,16 @@ impl OpenGraphEngine {
         self.global_min_cut_cardinality = cut_card;
         self.global_min_cut_edges = cut_edge_ids.clone();
 
-        // Compute Brandes Tier-0 choke-point betweenness centrality across all nodes
-        let all_node_ids: Vec<String> = self.nodes.keys().cloned().collect();
-        let centrality_map = compute_tier0_betweenness_centrality(
-            &all_node_ids,
-            &tier0_ids,
-            &control_edges_tuples,
-        );
+        let centrality_map = if compute_centrality {
+            let all_node_ids: Vec<String> = self.nodes.keys().cloned().collect();
+            Some(compute_tier0_betweenness_centrality(
+                &all_node_ids,
+                &tier0_ids,
+                &control_edges_tuples,
+            ))
+        } else {
+            None
+        };
 
         let mut nodes_on_min_cut: HashSet<String> = HashSet::new();
         for eid in &cut_edge_ids {
@@ -498,28 +784,38 @@ impl OpenGraphEngine {
                 }
             }
 
-            let (mut status, hops, nearest_t0) = if let Some((d, t0, p_lag, p_stale)) = dist.get(&nid) {
-                max_lag = max_lag.max(*p_lag);
-                for s in p_stale {
-                    blocking_sources.insert(s.clone());
-                }
-                if *d <= self.horizon {
-                    (ReachabilityStatus::ReachableWithinHorizon, Some(*d), Some(t0.clone()))
-                } else {
-                    (ReachabilityStatus::BeyondHorizon, Some(*d), Some(t0.clone()))
-                }
-            } else if unbounded {
-                (ReachabilityStatus::Unreachable, None, None)
-            } else {
-                // In incremental H=5 mode, preserve PENDING or BEYOND_HORIZON rather than falsely asserting UNREACHABLE
-                match prev.status {
-                    ReachabilityStatus::Pending => (ReachabilityStatus::Pending, None, None),
-                    ReachabilityStatus::BeyondHorizon => {
-                        (ReachabilityStatus::BeyondHorizon, prev.hops, prev.nearest_tier0_id.clone())
+            let (mut status, hops, nearest_t0) =
+                if let Some((d, t0, p_lag, p_stale)) = dist.get(&nid) {
+                    max_lag = max_lag.max(*p_lag);
+                    for s in p_stale {
+                        blocking_sources.insert(s.clone());
                     }
-                    _ => (ReachabilityStatus::Unreachable, None, None),
-                }
-            };
+                    if *d <= self.horizon {
+                        (
+                            ReachabilityStatus::ReachableWithinHorizon,
+                            Some(*d),
+                            Some(t0.clone()),
+                        )
+                    } else {
+                        (
+                            ReachabilityStatus::BeyondHorizon,
+                            Some(*d),
+                            Some(t0.clone()),
+                        )
+                    }
+                } else if unbounded {
+                    (ReachabilityStatus::Unreachable, None, None)
+                } else {
+                    match prev.status {
+                        ReachabilityStatus::Pending => (ReachabilityStatus::Pending, None, None),
+                        ReachabilityStatus::BeyondHorizon => (
+                            ReachabilityStatus::BeyondHorizon,
+                            prev.hops,
+                            prev.nearest_tier0_id.clone(),
+                        ),
+                        _ => (ReachabilityStatus::Unreachable, None, None),
+                    }
+                };
 
             let mut stale_list: Vec<String> = blocking_sources.into_iter().collect();
             stale_list.sort();
@@ -562,7 +858,9 @@ impl OpenGraphEngine {
 
             if let Some(n) = self.nodes.get_mut(&nid) {
                 n.tier0_reachability = updated;
-                n.choke_point_centrality = *centrality_map.get(&nid).unwrap_or(&0.0);
+                if let Some(ref cmap) = centrality_map {
+                    n.choke_point_centrality = *cmap.get(&nid).unwrap_or(&0.0);
+                }
             }
         }
 
@@ -580,7 +878,6 @@ impl OpenGraphEngine {
             return results;
         }
 
-        // BFS enumerating simple control paths up to `horizon` hops sorted naturally by hop length
         let mut queue: VecDeque<(Vec<String>, Vec<String>)> = VecDeque::new();
         queue.push_back((vec![start_node_id.to_string()], Vec::new()));
 
@@ -674,13 +971,20 @@ impl OpenGraphEngine {
                 });
             }
         }
-        // Sort deterministically by lowest 30d usage first (least operational disruption)
-        out.sort_by(|a, b| a.usage_30d.cmp(&b.usage_30d).then(a.edge_id.cmp(&b.edge_id)));
+        out.sort_by(|a, b| {
+            a.usage_30d
+                .cmp(&b.usage_30d)
+                .then(a.edge_id.cmp(&b.edge_id))
+        });
         out
     }
 
     /// Returns 1..=2 hop inbound/outbound control neighborhood for `opengraph.get_node_neighborhood`.
-    pub fn get_neighborhood(&self, node_id: &str, max_hops: usize) -> (Vec<OpenGraphNode>, Vec<OpenGraphEdge>) {
+    pub fn get_neighborhood(
+        &self,
+        node_id: &str,
+        max_hops: usize,
+    ) -> (Vec<OpenGraphNode>, Vec<OpenGraphEdge>) {
         let hops = max_hops.clamp(1, 2);
         let mut visited_nodes: HashSet<String> = HashSet::new();
         let mut collected_edges: HashSet<String> = HashSet::new();
@@ -738,16 +1042,30 @@ impl OpenGraphEngine {
             .iter()
             .filter(|m| {
                 m.timestamp >= t_prev_utc
-                    && (m.node_id.as_ref().map(|id| node_set.contains(id)).unwrap_or(false)
-                        || m.edge_id.as_ref().map(|id| edge_set.contains(id)).unwrap_or(false)
-                        || m.from_node.as_ref().map(|id| node_set.contains(id)).unwrap_or(false)
-                        || m.to_node.as_ref().map(|id| node_set.contains(id)).unwrap_or(false))
+                    && (m
+                        .node_id
+                        .as_ref()
+                        .map(|id| node_set.contains(id))
+                        .unwrap_or(false)
+                        || m.edge_id
+                            .as_ref()
+                            .map(|id| edge_set.contains(id))
+                            .unwrap_or(false)
+                        || m.from_node
+                            .as_ref()
+                            .map(|id| node_set.contains(id))
+                            .unwrap_or(false)
+                        || m.to_node
+                            .as_ref()
+                            .map(|id| node_set.contains(id))
+                            .unwrap_or(false))
             })
             .cloned()
             .collect()
     }
 
     /// Computes estate-wide Tier-0 Reachability Exposure (TRE) over non-Tier-0 principals (§1.8, D5).
+    /// Returns `(tre_ratio, reachable_count, total_non_t0_count)`.
     pub fn compute_tre(&self) -> (f64, usize, usize) {
         let mut total_non_t0 = 0usize;
         let mut reachable_non_t0 = 0usize;
@@ -771,11 +1089,67 @@ impl OpenGraphEngine {
         (ratio, reachable_non_t0, total_non_t0)
     }
 
+    /// Returns `(unknown_stale_count, pending_count)` among non-Tier-0 nodes so D5 freezes rollout on degraded visibility.
+    pub fn compute_unknown_counts(&self) -> (usize, usize) {
+        let mut stale = 0usize;
+        let mut pending = 0usize;
+        for n in self.nodes.values() {
+            if self.tier0.is_tier0_node(&n.kinds) {
+                continue;
+            }
+            match n.tier0_reachability.status {
+                ReachabilityStatus::UnknownStale => stale += 1,
+                ReachabilityStatus::Pending => pending += 1,
+                _ => {}
+            }
+        }
+        (stale, pending)
+    }
+
     pub fn edges_from(&self, node_id: &str) -> Vec<&OpenGraphEdge> {
         self.out_edges
             .get(node_id)
             .map(|ids| ids.iter().filter_map(|id| self.edges.get(id)).collect())
             .unwrap_or_default()
+    }
+
+    /// Validates internal adjacency index consistency against the canonical edge map (for differential tests).
+    pub fn verify_adjacency_integrity(&self) -> bool {
+        let mut expected_out: HashMap<&str, HashSet<&str>> = HashMap::new();
+        let mut expected_in: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for (eid, e) in &self.edges {
+            expected_out
+                .entry(e.start.as_str())
+                .or_default()
+                .insert(eid.as_str());
+            expected_in
+                .entry(e.end.as_str())
+                .or_default()
+                .insert(eid.as_str());
+        }
+        for (node, eids) in &self.out_edges {
+            for eid in eids {
+                if !expected_out
+                    .get(node.as_str())
+                    .map(|s| s.contains(eid.as_str()))
+                    .unwrap_or(false)
+                {
+                    return false;
+                }
+            }
+        }
+        for (node, eids) in &self.in_edges {
+            for eid in eids {
+                if !expected_in
+                    .get(node.as_str())
+                    .map(|s| s.contains(eid.as_str()))
+                    .unwrap_or(false)
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn placeholder_node(id: &str) -> OpenGraphNode {

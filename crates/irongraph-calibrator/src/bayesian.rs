@@ -187,7 +187,10 @@ impl HierarchicalBayesianCalibrator {
                 if payload.apm_context.max_z() >= 3.0 {
                     log_odds += 0.45;
                 }
-                if payload.path_context.change_provenance.speculative_gate_result
+                if payload
+                    .path_context
+                    .change_provenance
+                    .speculative_gate_result
                     == "NOT_EVALUATED_CLICKOPS"
                 {
                     log_odds += 0.45;
@@ -197,8 +200,7 @@ impl HierarchicalBayesianCalibrator {
                 }
             }
             TriageClass::BenignPositive | TriageClass::FalsePositive => {
-                if payload.path_context.tier0_reachability.status
-                    == ReachabilityStatus::Unreachable
+                if payload.path_context.tier0_reachability.status == ReachabilityStatus::Unreachable
                     && all_fresh
                     && payload.path_context.trust_edge_age_hours >= 72.0
                     && payload.apm_context.max_z() < 3.0
@@ -301,10 +303,7 @@ impl HierarchicalBayesianCalibrator {
     pub fn refit_on_real_adjudications(&mut self, samples: &[RealAdjudicatedSample]) {
         let mut by_trigger: HashMap<String, Vec<&RealAdjudicatedSample>> = HashMap::new();
         for s in samples {
-            by_trigger
-                .entry(s.trigger_key.clone())
-                .or_default()
-                .push(s);
+            by_trigger.entry(s.trigger_key.clone()).or_default().push(s);
         }
 
         for (key, group) in by_trigger {

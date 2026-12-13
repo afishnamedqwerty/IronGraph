@@ -78,4 +78,12 @@ impl WormForensicLedger {
     pub fn entries(&self) -> &[WormLedgerEntry] {
         &self.entries
     }
+
+    pub fn restore_entries(&mut self, entries: Vec<WormLedgerEntry>) -> anyhow::Result<()> {
+        self.entries = entries;
+        if !self.verify_chain_integrity() {
+            anyhow::bail!("Restored WORM forensic ledger failed SHA-256 chain integrity check");
+        }
+        Ok(())
+    }
 }

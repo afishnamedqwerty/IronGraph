@@ -1,5 +1,4 @@
 use chrono::{DateTime, Duration, Utc};
-use dashmap::DashMap;
 use irongraph_calibrator::CalibrationResult;
 use irongraph_contracts::{
     ChangeProvenanceState, EnrichedSituationPayload, ReachabilityStatus, RehydratedVerdict,
@@ -63,12 +62,16 @@ pub struct PresignedTier0Playbook {
     pub trigger_conditions_met: bool,
 }
 
-/// Sliding 5-minute partitioned + global velocity budget counter (Redis stateful counter model, §3.5).
+type VelocityCounters = (
+    std::collections::HashMap<String, VecDeque<DateTime<Utc>>>,
+    VecDeque<DateTime<Utc>>,
+);
+
+/// Sliding 5-minute partitioned + global velocity budget counter with atomic reservation (§3.5).
 pub struct VelocityBudgetStore {
     pub partition_action_budget_5m: u64,
     pub global_action_ceiling_5m: u64,
-    partition_hits: DashMap<String, VecDeque<DateTime<Utc>>>,
-    global_hits: std::sync::Mutex<VecDeque<DateTime<Utc>>>,
+    state: std::sync::Mutex<VelocityCounters>,
 }
 
 impl VelocityBudgetStore {
@@ -76,40 +79,54 @@ impl VelocityBudgetStore {
         Self {
             partition_action_budget_5m: partition_budget_5m,
             global_action_ceiling_5m: global_ceiling_5m,
-            partition_hits: DashMap::new(),
-            global_hits: std::sync::Mutex::new(VecDeque::new()),
+            state: std::sync::Mutex::new((std::collections::HashMap::new(), VecDeque::new())),
         }
     }
 
     pub fn counts(&self, partition: &str, now: DateTime<Utc>) -> (u64, u64) {
         let cutoff = now - Duration::minutes(5);
-        let p_cnt = self
-            .partition_hits
+        let mut guard = self.state.lock().unwrap();
+        let (ref mut parts, ref mut global) = *guard;
+        while global.front().map(|t| *t < cutoff).unwrap_or(false) {
+            global.pop_front();
+        }
+        let p_cnt = parts
             .get_mut(partition)
-            .map(|mut dq| {
+            .map(|dq| {
                 while dq.front().map(|t| *t < cutoff).unwrap_or(false) {
                     dq.pop_front();
                 }
                 dq.len() as u64
             })
             .unwrap_or(0);
+        (p_cnt, global.len() as u64)
+    }
 
-        let g_cnt = {
-            let mut gq = self.global_hits.lock().unwrap();
-            while gq.front().map(|t| *t < cutoff).unwrap_or(false) {
-                gq.pop_front();
-            }
-            gq.len() as u64
-        };
-        (p_cnt, g_cnt)
+    /// Atomically checks both partition & global budgets and reserves one execution slot.
+    /// Prevents concurrent workers or multi-action ladders from exceeding limits.
+    pub fn try_reserve_execution(&self, partition: &str, now: DateTime<Utc>) -> bool {
+        let cutoff = now - Duration::minutes(5);
+        let mut guard = self.state.lock().unwrap();
+        let (ref mut parts, ref mut global) = *guard;
+        while global.front().map(|t| *t < cutoff).unwrap_or(false) {
+            global.pop_front();
+        }
+        let dq = parts.entry(partition.to_string()).or_default();
+        while dq.front().map(|t| *t < cutoff).unwrap_or(false) {
+            dq.pop_front();
+        }
+        if (dq.len() as u64) >= self.partition_action_budget_5m
+            || (global.len() as u64) >= self.global_action_ceiling_5m
+        {
+            return false;
+        }
+        dq.push_back(now);
+        global.push_back(now);
+        true
     }
 
     pub fn record_execution(&self, partition: &str, now: DateTime<Utc>) {
-        self.partition_hits
-            .entry(partition.to_string())
-            .or_default()
-            .push_back(now);
-        self.global_hits.lock().unwrap().push_back(now);
+        let _ = self.try_reserve_execution(partition, now);
     }
 }
 
@@ -190,8 +207,9 @@ impl CedarTcbContextBuilder {
                 (min_age, false, false, false)
             };
 
-        let canary_touched =
-            edge_canary || actor_node.map(|n| n.is_canary).unwrap_or(false) || payload.actor_flags.canary_touched;
+        let canary_touched = edge_canary
+            || actor_node.map(|n| n.is_canary).unwrap_or(false)
+            || payload.actor_flags.canary_touched;
 
         // 4. Tier-0 control plane membership verified authoritatively from Tier-0 registry
         let resource_is_tier0_control_plane = graph.is_tier0(resource_canonical_id);
@@ -213,15 +231,18 @@ impl CedarTcbContextBuilder {
                 _ => (false, 0, false),
             };
 
-        let (playbook_presigned_by_quorum, playbook_trigger_conditions_met, playbook_action_reversible) =
-            match presigned_playbook {
-                Some(pb) => (
-                    pb.presigned_by_quorum,
-                    pb.trigger_conditions_met,
-                    pb.action_reversible,
-                ),
-                None => (false, false, false),
-            };
+        let (
+            playbook_presigned_by_quorum,
+            playbook_trigger_conditions_met,
+            playbook_action_reversible,
+        ) = match presigned_playbook {
+            Some(pb) => (
+                pb.presigned_by_quorum,
+                pb.trigger_conditions_met,
+                pb.action_reversible,
+            ),
+            None => (false, false, false),
+        };
 
         CedarTcbContext {
             reach_status: reach_status.as_cedar_str().to_string(),
@@ -243,9 +264,7 @@ impl CedarTcbContextBuilder {
             partition_action_budget_5m: velocity.partition_action_budget_5m,
             global_actions_5m,
             global_action_ceiling_5m: velocity.global_action_ceiling_5m,
-            trigger_d1: payload
-                .trigger_types
-                .contains(&TriggerType::D1PathCreation),
+            trigger_d1: payload.trigger_types.contains(&TriggerType::D1PathCreation),
             tcb_change_authorized,
             revert_is_reversible,
             playbook_presigned_by_quorum,

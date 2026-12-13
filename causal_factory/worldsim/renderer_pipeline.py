@@ -297,17 +297,26 @@ def render_and_build_g_obs(
                     if eid in g_obs.edges:
                         g_obs.edges[eid]._sim_collector_visible = False
                         break
-            if f.fault_code in ("PERMISSION_DRIFT", "COLLECTOR_OUTAGE"):
-                open_d4_ids.append(f"d4_{f.fault_code.lower()}_{src}")
+            open_d4_ids.append(f"d4_{f.fault_code.lower()}_{src}")
         elif f.fault_code == "TIER0_MISCLASS":
             if trace.target_tier0_id and trace.target_tier0_id in g_obs.nodes:
                 g_obs.nodes[trace.target_tier0_id].kinds = ["GenericAsset"]
+            open_d4_ids.append(f"d4_{f.fault_code.lower()}_{src}")
         elif f.fault_code in ("SCHEMA_DRIFT", "PARSER_BUG", "ER_MERGE", "ER_SPLIT", "ATTRIBUTE_SPOOF"):
             open_d4_ids.append(f"d4_{f.fault_code.lower()}_{src}")
         elif f.fault_code == "REORDER":
-            # Ghost edge or missing edge
             if trace.true_path_edges and trace.true_path_edges[0] in g_obs.edges:
                 g_obs.edges[trace.true_path_edges[0]]._sim_collector_visible = False
+            open_d4_ids.append(f"d4_{f.fault_code.lower()}_{src}")
+        elif f.fault_code == "DUPLICATE":
+            # Duplicate mutation delivery; tests idempotency and triggers D4 anomaly audit
+            open_d4_ids.append(f"d4_duplicate_{src}")
+        elif f.fault_code == "CLOCK_SKEW":
+            source_lags[src] = bound + 600
+            open_d4_ids.append(f"d4_clock_skew_{src}")
+        elif f.fault_code == "CACHE_HORIZON":
+            # Path exceeds 5-hop cache horizon (BEYOND_HORIZON); marks visibility warning
+            open_d4_ids.append(f"d4_cache_horizon_{src}")
 
     # Compute reachability in G_true vs G_obs to measure exact `decision_impact`
     true_paths = g_true.compute_shortest_paths_to_tier0(contracts, visible_only=False)

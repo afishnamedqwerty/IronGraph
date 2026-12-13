@@ -23,9 +23,13 @@ fn json_resp<T: Serialize>(status: StatusCode, payload: &T) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-fn parse_body<T: for<'de> Deserialize<'de>>(body: &str) -> Result<T, Response> {
-    serde_json::from_str(body)
-        .map_err(|e| json_resp(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })))
+fn parse_body<T: for<'de> Deserialize<'de>>(body: &str) -> Result<T, Box<Response>> {
+    serde_json::from_str(body).map_err(|e| {
+        Box::new(json_resp(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": e.to_string() }),
+        ))
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -89,6 +93,9 @@ pub struct HealthResponse {
     pub tre_ratio: f64,
     pub min_cut_cardinality: usize,
     pub cedar_policy_sha256: String,
+    pub stale_sources: Vec<String>,
+    pub worm_ledger_entries: usize,
+    pub auto_triage_enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,6 +107,7 @@ pub struct FormatConnectorRequest {
 pub fn build_router(pipeline: Arc<IronGraphPipeline>) -> Router {
     Router::new()
         .route("/health", get(health_handler))
+        .route("/ready", get(ready_handler))
         .route("/v1/telemetry/raw", post(ingest_raw_handler))
         .route("/v1/graph/node", post(cdc_node_handler))
         .route("/v1/graph/edge", post(cdc_edge_handler))
@@ -123,10 +131,21 @@ async fn health_handler(State(p): State<Arc<IronGraphPipeline>>) -> Response {
     let g = p.graph.read().await;
     let (tre, _, _) = g.compute_tre();
     let (cut, _) = g.global_min_cut();
+    let stale_sources: Vec<String> = g
+        .all_source_freshness()
+        .into_iter()
+        .filter(|s| g.is_source_stale(&s.source))
+        .map(|s| s.source)
+        .collect();
+    let worm_entries = p.worm_ledger.read().await.entries().len();
     json_resp(
         StatusCode::OK,
         &HealthResponse {
-            status: "ok".to_string(),
+            status: if stale_sources.is_empty() {
+                "ok".to_string()
+            } else {
+                "degraded_stale_sources".to_string()
+            },
             manifest_version: p.contracts.manifest.manifest_version.clone(),
             model_artifact: p.contracts.manifest.model_artifact.clone(),
             nodes: g.node_count(),
@@ -134,17 +153,43 @@ async fn health_handler(State(p): State<Arc<IronGraphPipeline>>) -> Response {
             tre_ratio: tre,
             min_cut_cardinality: cut,
             cedar_policy_sha256: p.cedar_pdp.policy_sha256.clone(),
+            stale_sources,
+            worm_ledger_entries: worm_entries,
+            auto_triage_enabled: p.auto_triage_enabled,
         },
     )
 }
 
-async fn ingest_raw_handler(
-    State(p): State<Arc<IronGraphPipeline>>,
-    body: String,
-) -> Response {
+async fn ready_handler(State(p): State<Arc<IronGraphPipeline>>) -> Response {
+    let g = p.graph.read().await;
+    let stale_sources: Vec<String> = g
+        .all_source_freshness()
+        .into_iter()
+        .filter(|s| g.is_source_stale(&s.source))
+        .map(|s| s.source)
+        .collect();
+    let worm_ok = p.worm_ledger.read().await.verify_chain_integrity();
+    let ready = worm_ok && stale_sources.is_empty();
+    let code = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    json_resp(
+        code,
+        &json!({
+            "ready": ready,
+            "worm_chain_verified": worm_ok,
+            "stale_sources": stale_sources,
+            "graph_revision": g.graph_revision(),
+        }),
+    )
+}
+
+async fn ingest_raw_handler(State(p): State<Arc<IronGraphPipeline>>, body: String) -> Response {
     let req: IngestRawRequest = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match p.ingest_raw_event(req.raw, req.apm).await {
         Ok((ocsf, situations)) => json_resp(
@@ -158,25 +203,22 @@ async fn ingest_raw_handler(
     }
 }
 
-async fn cdc_node_handler(
-    State(p): State<Arc<IronGraphPipeline>>,
-    body: String,
-) -> Response {
+async fn cdc_node_handler(State(p): State<Arc<IronGraphPipeline>>, body: String) -> Response {
     let node: OpenGraphNode = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
-    p.cdc_upsert_node(node).await;
-    json_resp(StatusCode::OK, &json!({ "status": "committed" }))
+    let d1_situations = p.cdc_upsert_node(node).await;
+    json_resp(
+        StatusCode::OK,
+        &json!({ "status": "committed", "d1_situations": d1_situations }),
+    )
 }
 
-async fn cdc_edge_handler(
-    State(p): State<Arc<IronGraphPipeline>>,
-    body: String,
-) -> Response {
+async fn cdc_edge_handler(State(p): State<Arc<IronGraphPipeline>>, body: String) -> Response {
     let req: CdcEdgeRequest = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let (deltas, situations) = p
         .cdc_upsert_edge(req.edge, req.creating_event.as_ref())
@@ -196,7 +238,7 @@ async fn cdc_delete_edge_handler(
 ) -> Response {
     let req: DeleteEdgeRequest = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let (deltas, closed) = p.cdc_delete_edge(&req.edge_id).await;
     json_resp(
@@ -214,7 +256,7 @@ async fn speculative_gate_handler(
 ) -> Response {
     let diff: SpeculativePlanDiff = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let res = p.evaluate_speculative_pr(&diff).await;
     json_resp(StatusCode::OK, &res)
@@ -236,7 +278,7 @@ async fn triage_situation_handler(
 ) -> Response {
     let req: TriageSituationRequest = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match p
         .triage_and_act_on_situation(
@@ -270,7 +312,7 @@ async fn set_rollout_mode_handler(
 ) -> Response {
     let req: RolloutModeRequest = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     *p.rollout_mode.write().await = req.mode;
     json_resp(StatusCode::OK, &json!({ "rollout_mode": req.mode }))
@@ -289,7 +331,7 @@ async fn submit_feedback_handler(
 ) -> Response {
     let req: SubmitFeedbackRequest = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let rec = p.flywheel.write().await.submit_primary(
         req.situation_uid,
@@ -310,7 +352,7 @@ async fn confirm_feedback_handler(
 ) -> Response {
     let req: ConfirmFeedbackRequest = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match p
         .flywheel
@@ -358,10 +400,14 @@ async fn format_connector_handler(
 ) -> Response {
     let req: FormatConnectorRequest = match parse_body(&body) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let ledger = p.triage_ledger.read().await;
-    if let Some(rec) = ledger.iter().rev().find(|r| r.situation_uid == req.situation_uid) {
+    if let Some(rec) = ledger
+        .iter()
+        .rev()
+        .find(|r| r.situation_uid == req.situation_uid)
+    {
         let formatted = req.connector.format_dispatch_payload(rec);
         json_resp(
             StatusCode::OK,

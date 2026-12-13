@@ -73,6 +73,8 @@ def main() -> None:
             hidden = compute_oracle_hidden_labels(obs, contracts, causal, rule_decidable=False)
             transcript, reasoning, verdict = generate_reference_ooda_trajectory(obs, hidden, contracts)
             verifiers = evaluate_verifiers_v1_to_v12(obs, hidden, transcript, reasoning, verdict, contracts)
+            if not verifiers["all_passed"]:
+                continue
 
             split = "test" if f_idx >= 14 else ("val" if f_idx >= 12 else "train")
             records.append(

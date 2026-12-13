@@ -52,13 +52,142 @@ const NHI_AND_MCP_KINDS: &[&str] = &[
     "BuildRunner",
 ];
 
-/// Pre-Merge CI/CD Speculative Graph Gatekeeper (§1.3.6).
-/// Clones a copy-on-write snapshot of the Read Replica, applies proposed IaC/IAM diffs,
-/// runs unbounded reachability + Tier-0 min-cut, and hard-blocks on (a) reachability creation,
-/// (b) min-cut erosion, or (c) cross-trust-boundary NHI/MCP escalation. Never gates on path counts.
+/// Pre-Merge CI/CD Speculative Graph Gatekeeper (§1.3.6) & Remediation Cut Verifier (§1.7).
+/// Cleanly separates:
+/// 1. Preventive CI/CD PR Gating (`evaluate`): blocks reachability creation, additive min-cut erosion,
+///    and cross-trust-boundary NHI escalations.
+/// 2. Corrective Remediation Verification (`evaluate_remediation`): verifies that a non-empty set of
+///    *existing* edges cleanly disconnects the intended `target_principal_id` to `UNREACHABLE` on fresh
+///    state without exposing any new principals!
 pub struct SpeculativeGraphGatekeeper;
 
 impl SpeculativeGraphGatekeeper {
+    /// Corrective remediation verification for §1.7 `OpenPathRemediationPR`:
+    /// Proves that deleting `removed_edge_ids` (all of which MUST exist) disconnects `target_principal_id`
+    /// to `UNREACHABLE` against fresh graph state without introducing any new Tier-0 paths.
+    pub fn evaluate_remediation(
+        replica: &OpenGraphEngine,
+        pr_id: &str,
+        target_principal_id: &str,
+        removed_edge_ids: &[String],
+    ) -> SpeculativeGateResult {
+        let mut baseline = replica.clone();
+        baseline.run_unbounded_sweep();
+        let (old_cut_card, _) = baseline.global_min_cut();
+
+        let mut block_reasons = Vec::new();
+        if removed_edge_ids.is_empty() {
+            block_reasons
+                .push("Empty remediation cut: at least one existing edge is required".to_string());
+        }
+        let missing: Vec<&String> = removed_edge_ids
+            .iter()
+            .filter(|eid| baseline.get_edge(eid).is_none())
+            .collect();
+        if !missing.is_empty() {
+            block_reasons.push(format!(
+                "Invalid remediation cut: edge(s) {:?} do not exist in current graph revision {}",
+                missing,
+                baseline.graph_revision()
+            ));
+        }
+
+        match baseline.get_node(target_principal_id) {
+            None => block_reasons.push(format!(
+                "Target principal '{target_principal_id}' not found in graph"
+            )),
+            Some(node) if node.tier0_reachability.status == ReachabilityStatus::UnknownStale => {
+                block_reasons.push(format!(
+                    "Cannot verify remediation on stale graph state for '{target_principal_id}'"
+                ));
+            }
+            _ => {}
+        }
+
+        if !block_reasons.is_empty() {
+            return SpeculativeGateResult {
+                pr_id: pr_id.to_string(),
+                verdict: SpeculativeGateVerdict::HardBlocked,
+                newly_reachable_principals: Vec::new(),
+                old_min_cut_cardinality: old_cut_card,
+                new_min_cut_cardinality: old_cut_card,
+                cross_trust_nhi_escalations: Vec::new(),
+                rendered_control_chains: Vec::new(),
+                block_reasons,
+            };
+        }
+
+        let mut speculative = baseline.clone();
+        for eid in removed_edge_ids {
+            speculative.delete_edge(eid);
+        }
+        speculative.run_unbounded_sweep();
+        let (new_cut_card, _) = speculative.global_min_cut();
+
+        // Explicit remediation postcondition: intended target principal MUST now be UNREACHABLE!
+        let target_after = speculative
+            .get_node(target_principal_id)
+            .map(|n| n.tier0_reachability.status)
+            .unwrap_or(ReachabilityStatus::UnknownStale);
+        let mut rendered_chains = Vec::new();
+        if target_after != ReachabilityStatus::Unreachable {
+            block_reasons.push(format!(
+                "Incomplete remediation cut: target principal '{target_principal_id}' remains {:?} after removing {:?}",
+                target_after, removed_edge_ids
+            ));
+            rendered_chains.extend(speculative.explain_shortest_paths(target_principal_id, 2));
+        }
+
+        // Also ensure zero new principals became reachable
+        let mut newly_reachable = Vec::new();
+        for node in speculative.all_nodes() {
+            if speculative.is_tier0(&node.id) {
+                continue;
+            }
+            let now_reach = matches!(
+                node.tier0_reachability.status,
+                ReachabilityStatus::ReachableWithinHorizon | ReachabilityStatus::BeyondHorizon
+            );
+            let was_reach = baseline
+                .get_node(&node.id)
+                .map(|n| {
+                    matches!(
+                        n.tier0_reachability.status,
+                        ReachabilityStatus::ReachableWithinHorizon
+                            | ReachabilityStatus::BeyondHorizon
+                    )
+                })
+                .unwrap_or(false);
+            if now_reach && !was_reach {
+                newly_reachable.push(node.id.clone());
+            }
+        }
+        if !newly_reachable.is_empty() {
+            block_reasons.push(format!(
+                "Remediation regression: {} principal(s) became newly reachable",
+                newly_reachable.len()
+            ));
+        }
+
+        let verdict = if block_reasons.is_empty() {
+            SpeculativeGateVerdict::Passed
+        } else {
+            SpeculativeGateVerdict::HardBlocked
+        };
+
+        SpeculativeGateResult {
+            pr_id: pr_id.to_string(),
+            verdict,
+            newly_reachable_principals: newly_reachable,
+            old_min_cut_cardinality: old_cut_card,
+            new_min_cut_cardinality: new_cut_card,
+            cross_trust_nhi_escalations: Vec::new(),
+            rendered_control_chains: rendered_chains,
+            block_reasons,
+        }
+    }
+
+    /// Preventive Pre-Merge CI/CD Graph Gating (§1.3.6).
     pub fn evaluate(
         replica: &OpenGraphEngine,
         diff: &SpeculativePlanDiff,
@@ -119,10 +248,9 @@ impl SpeculativeGraphGatekeeper {
             ));
         }
 
-        // Criterion (b): Tier-0 minimum edge-cut cardinality decreases (when a cut existed).
-        if old_cut_card > 0 && new_cut_card < old_cut_card && !newly_reachable.is_empty()
-            || (old_cut_card > 0 && new_cut_card > 0 && new_cut_card < old_cut_card)
-        {
+        // Criterion (b): Min-cut erosion when adding/mutating paths (pure removals that disconnect principals are valid remediation).
+        let is_pure_removal = diff.added_edges.is_empty() && !diff.removed_edge_ids.is_empty();
+        if !is_pure_removal && old_cut_card > 0 && new_cut_card < old_cut_card {
             block_reasons.push(format!(
                 "Min-Cut Erosion: Tier-0 min-cut cardinality shrank from {old_cut_card} to {new_cut_card}"
             ));
@@ -160,7 +288,6 @@ impl SpeculativeGraphGatekeeper {
         let verdict = if block_reasons.is_empty() {
             SpeculativeGateVerdict::Passed
         } else if let Some(ra) = &diff.risk_acceptance {
-            // Dual-signed, time-boxed <= 30 days risk acceptance override (§1.3.6)
             let distinct: HashSet<&str> = ra.signers.iter().map(|s| s.as_str()).collect();
             let now = Utc::now();
             if distinct.len() >= 2

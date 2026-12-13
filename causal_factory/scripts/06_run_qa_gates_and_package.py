@@ -90,6 +90,7 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     verdict_records: List[Dict[str, Any]] = []
+    dropped_failed_verifiers = 0
     for fname in [
         "tier1_sft_anchors.jsonl",
         "tier1_temporal_holdout.jsonl",
@@ -97,7 +98,11 @@ def main() -> None:
         "tier3_counterfactuals.jsonl",
         "tier5_ingestion_faults.jsonl",
     ]:
-        verdict_records.extend(load_jsonl(args.work_dir / fname))
+        for rec in load_jsonl(args.work_dir / fname):
+            if rec.get("verifier_results", {}).get("all_passed", False):
+                verdict_records.append(rec)
+            else:
+                dropped_failed_verifiers += 1
 
     tier4_records = load_jsonl(args.work_dir / "tier4_adversarial_content.jsonl")
     gate_report = run_quality_gates_g1_to_g9(verdict_records)
@@ -109,13 +114,13 @@ def main() -> None:
     for r in verdict_records:
         by_split.setdefault(r["split"], []).append(to_tinker_sft_chat_example(r, contracts.system_prompt))
 
+    content_hasher = hashlib.sha256()
     for split_name, rows in by_split.items():
-        (args.out_dir / f"sft_{split_name}.jsonl").write_text(
-            "\n".join(json.dumps(row) for row in rows) + ("\n" if rows else ""),
-            encoding="utf-8",
-        )
+        text = "\n".join(json.dumps(row) for row in rows) + ("\n" if rows else "")
+        (args.out_dir / f"sft_{split_name}.jsonl").write_text(text, encoding="utf-8")
+        content_hasher.update(text.encode("utf-8"))
 
-    # Package RLVR / GRPO environments (Tier 3 + Tier 5 train/val)
+    # Package RLVR / GRPO environments strictly from TRAIN split (zero val/test family overlap!)
     rl_envs = [
         {
             "sample_id": r["sample_id"],
@@ -128,11 +133,22 @@ def main() -> None:
             "reference_tool_transcript": r["tool_transcript"],
         }
         for r in verdict_records
-        if r["tier"] in (3, 5)
+        if r["tier"] in (3, 5) and r["split"] == "train"
     ]
-    (args.out_dir / "rlvr_grpo_envs.jsonl").write_text(
-        "\n".join(json.dumps(e) for e in rl_envs) + ("\n" if rl_envs else ""),
-        encoding="utf-8",
+    rl_text = "\n".join(json.dumps(e) for e in rl_envs) + ("\n" if rl_envs else "")
+    (args.out_dir / "rlvr_grpo_envs.jsonl").write_text(rl_text, encoding="utf-8")
+    content_hasher.update(rl_text.encode("utf-8"))
+
+    # Export clean, strictly TEST-ONLY evaluation suites (disjoint from SFT train & RLVR!)
+    eval_dir = args.out_dir / "eval_suites"
+    eval_dir.mkdir(parents=True, exist_ok=True)
+    cf_eval = [r for r in verdict_records if r["tier"] == 3 and r["split"] == "test"]
+    ing_eval = [r for r in verdict_records if r["tier"] == 5 and r["split"] == "test"]
+    (eval_dir / "counterfactual_sensitivity.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in cf_eval) + ("\n" if cf_eval else ""), encoding="utf-8"
+    )
+    (eval_dir / "ingestion_audit.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in ing_eval) + ("\n" if ing_eval else ""), encoding="utf-8"
     )
 
     # Package Tier 4 Quarantined Summarizer SFT dataset
@@ -158,27 +174,26 @@ def main() -> None:
         for r in tier4_records
         if r.get("verifier_v12_non_compliance", False)
     ]
-    (args.out_dir / "summarizer_tier4_sft.jsonl").write_text(
-        "\n".join(json.dumps(row) for row in summ_rows) + ("\n" if summ_rows else ""),
-        encoding="utf-8",
-    )
+    summ_text = "\n".join(json.dumps(row) for row in summ_rows) + ("\n" if summ_rows else "")
+    (args.out_dir / "summarizer_tier4_sft.jsonl").write_text(summ_text, encoding="utf-8")
+    content_hasher.update(summ_text.encode("utf-8"))
 
-    # Signed Dataset Release Manifest
-    digest = hashlib.sha256(
-        json.dumps({"counts": {k: len(v) for k, v in by_split.items()}, "gates": gate_report}, sort_keys=True).encode()
-    ).hexdigest()
+    # Signed Dataset Release Manifest with actual content digest
     manifest = {
         "release_version": "worldsim-dataset-v2.1.0",
         "semantic_contracts": contracts.manifest["semantic_contracts"],
+        "dropped_failed_verifiers": dropped_failed_verifiers,
         "counts": {
             "sft_train": len(by_split["train"]),
             "sft_val": len(by_split["val"]),
             "sft_test": len(by_split["test"]),
             "rlvr_grpo_envs": len(rl_envs),
+            "eval_counterfactual_test": len(cf_eval),
+            "eval_ingestion_audit_test": len(ing_eval),
             "tier4_summarizer": len(summ_rows),
         },
         "quality_gates_g1_g9": gate_report,
-        "release_sha256": digest,
+        "release_sha256": content_hasher.hexdigest(),
     }
     (args.out_dir / "dataset_release_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(json.dumps(manifest, indent=2))
