@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll one scoped IronGraph source
+
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Unit=collector.service
+
+[Install]
+WantedBy=timers.target

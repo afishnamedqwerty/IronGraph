@@ -1,0 +1,20 @@
+{
+  "tenant": "tenant-a",
+  "producer": "iam-billing",
+  "scope": "account-billing",
+  "adapter": "aws_iam",
+  "user_arn": "arn:aws:iam::123456789012:user/report",
+  "user_id": "REPLACE_WITH_IMMUTABLE_USER_ID",
+  "principal": "billing-reader",
+  "artifacts": {
+    "REPLACE_WITH_SHA256_OF_PUBLIC_ACCESS_KEY_ID": "billing-version-1"
+  },
+  "canary_file": "/run/irongraph/iam-canary.json",
+  "signing_key": "/run/irongraph/collector.pem",
+  "spool": "/var/lib/irongraph-collector/iam-billing",
+  "endpoint": "https://irongraph.example.invalid/v3/pages",
+  "token_file": "/run/irongraph/ingest.token",
+  "ca_file": "/run/irongraph/ca.crt",
+  "cert_file": "/run/irongraph/client.crt",
+  "cert_key": "/run/irongraph/client.key"
+}

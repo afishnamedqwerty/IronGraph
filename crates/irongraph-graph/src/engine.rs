@@ -31,6 +31,9 @@ pub struct OpenGraphEngine {
 
     /// Per-source freshness and D4 status governing deterministic `UNKNOWN_STALE` overrides.
     source_freshness: HashMap<String, SourceFreshnessState>,
+    // Legacy CDC has no reliable scope when a producer is missing. Latch the
+    // integrity fault until an operator reconciles and rebuilds the snapshot.
+    pub admission_faults: BTreeSet<String>,
     /// Last computed global Tier-0 minimum edge cut.
     global_min_cut_edges: HashSet<String>,
     global_min_cut_cardinality: usize,
@@ -77,6 +80,7 @@ impl OpenGraphEngine {
             graph_revision: 0,
             deleted_edge_versions: HashMap::new(),
             source_freshness,
+            admission_faults: BTreeSet::new(),
             global_min_cut_edges: HashSet::new(),
             global_min_cut_cardinality: 0,
             mutations: VecDeque::new(),
@@ -250,11 +254,48 @@ impl OpenGraphEngine {
         }
     }
 
+    pub fn admission_fault(&self, edge: &OpenGraphEdge) -> Option<&'static str> {
+        let Some(spec) = self.esr.get_edge(&edge.kind) else {
+            return Some("ESR_UNMAPPED_KIND");
+        };
+        let Some(c) = self.collectors.by_collector_id(&edge.producing_collector) else {
+            return Some("COLLECTOR_UNREGISTERED");
+        };
+        if !self.freshness.sources.contains_key(&c.source) {
+            return Some("COLLECTOR_UNREGISTERED");
+        }
+        if !c.emitted_edge_kinds.contains(&spec.kind) {
+            return Some("COLLECTOR_KIND_MISMATCH");
+        }
+        if edge.edge_id.is_empty()
+            || edge.start.is_empty()
+            || edge.end.is_empty()
+            || self
+                .edges
+                .get(&edge.edge_id)
+                .is_some_and(|e| e.producing_collector != edge.producing_collector)
+        {
+            return Some("INVALID_RELATION");
+        }
+        None
+    }
+
+    pub fn quarantine(&mut self, code: &str) -> Vec<ReachabilityDeltaEvent> {
+        if !self.admission_faults.insert(code.to_owned()) {
+            return vec![];
+        }
+        self.graph_revision += 1;
+        self.recompute_reachability_and_mincut(None, true, false)
+    }
+
     /// Idempotent event-versioned CDC edge upsert + exact reverse-BFS reachability recomputation (§1.3.4).
     /// - Rejects stale/duplicate versions (`event_version <= existing.event_version`) and post-deletion replays (`<= tombstone`).
     /// - Atomically cleans old adjacency indexes if endpoints change on a higher version.
-    /// - Enforces ESR control-edge semantics authoritatively (unknown kinds default non-control).
+    /// - Enforces ESR control-edge semantics authoritatively (unknown kinds are quarantined).
     pub fn upsert_edge(&mut self, mut edge: OpenGraphEdge) -> Vec<ReachabilityDeltaEvent> {
+        if let Some(code) = self.admission_fault(&edge) {
+            return self.quarantine(code);
+        }
         let incoming_ver = edge.event_version.max(1);
         edge.event_version = incoming_ver;
 
@@ -271,7 +312,7 @@ impl OpenGraphEngine {
             edge.lineage_class = spec.lineage_class;
             edge.registry_version = self.esr.registry_version.clone();
         } else {
-            edge.is_control_edge = false;
+            return self.quarantine("ESR_UNMAPPED_KIND");
         }
 
         // 3. Idempotent monotonic version guard & atomic endpoint re-indexing
@@ -357,6 +398,25 @@ impl OpenGraphEngine {
         } else {
             Vec::new()
         }
+    }
+
+    /// Source revisions order grant revocations, including a delete arriving before its create.
+    pub fn delete_versioned(&mut self, id: &str, version: u64) -> Vec<ReachabilityDeltaEvent> {
+        if version == 0
+            || self
+                .edges
+                .get(id)
+                .is_some_and(|e| e.event_version >= version)
+            || self
+                .deleted_edge_versions
+                .get(id)
+                .is_some_and(|v| *v >= version)
+        {
+            return vec![];
+        }
+        let deltas = self.delete_edge(id);
+        self.deleted_edge_versions.insert(id.into(), version);
+        deltas
     }
 
     /// CDC edge deletion + deletion tombstone + exact unbounded recomputation (§1.3.4, §1.7 CDC-confirmed closure).
@@ -481,6 +541,9 @@ impl OpenGraphEngine {
     }
 
     pub fn is_source_stale(&self, source: &str) -> bool {
+        if !self.freshness.sources.contains_key(source) {
+            return true;
+        }
         let bound = self.freshness.bound_for(source);
         let now = Utc::now();
         match self.source_freshness.get(source) {
@@ -491,7 +554,7 @@ impl OpenGraphEngine {
                     || !st.open_d4_situations.is_empty()
                     || st.canary_missed
             }
-            None => false,
+            None => true,
         }
     }
 
@@ -817,6 +880,7 @@ impl OpenGraphEngine {
                     }
                 };
 
+            blocking_sources.extend(self.admission_faults.iter().cloned());
             let mut stale_list: Vec<String> = blocking_sources.into_iter().collect();
             stale_list.sort();
             // Fail-closed freshness override: ANY stale relevant collector forces UNKNOWN_STALE
@@ -1064,13 +1128,44 @@ impl OpenGraphEngine {
             .collect()
     }
 
+    pub fn tre_eligible(&self, n: &OpenGraphNode) -> bool {
+        !n.is_canary
+            && !self.tier0.is_tier0_node(&n.kinds)
+            && n.kinds.iter().any(|k| {
+                matches!(
+                    k.as_str(),
+                    "Principal"
+                        | "IDPUser"
+                        | "User"
+                        | "Human"
+                        | "OAuthApp"
+                        | "AWSRole"
+                        | "AWSUser"
+                        | "ServiceAccount"
+                        | "GCPServiceAccount"
+                        | "AzureServicePrincipal"
+                        | "SnowflakeUser"
+                        | "SnowflakeRole"
+                        | "LLMAgent"
+                        | "AgentClass"
+                        | "BuildRunner"
+                        | "Workload"
+                        | "GHWorkflow"
+                        | "VendorIntegration"
+                        | "SharedServiceAccount"
+                        | "BreakGlassAccount"
+                        | "MCPServer"
+                )
+            })
+    }
+
     /// Computes estate-wide Tier-0 Reachability Exposure (TRE) over non-Tier-0 principals (§1.8, D5).
     /// Returns `(tre_ratio, reachable_count, total_non_t0_count)`.
     pub fn compute_tre(&self) -> (f64, usize, usize) {
         let mut total_non_t0 = 0usize;
         let mut reachable_non_t0 = 0usize;
         for n in self.nodes.values() {
-            if self.tier0.is_tier0_node(&n.kinds) {
+            if !self.tre_eligible(n) {
                 continue;
             }
             total_non_t0 += 1;
@@ -1094,7 +1189,7 @@ impl OpenGraphEngine {
         let mut stale = 0usize;
         let mut pending = 0usize;
         for n in self.nodes.values() {
-            if self.tier0.is_tier0_node(&n.kinds) {
+            if !self.tre_eligible(n) {
                 continue;
             }
             match n.tier0_reachability.status {

@@ -223,7 +223,7 @@ impl D4IntegrityDetector {
         findings
     }
 
-    fn make_d4_finding(source: &str, fault_code: &str, detail: String) -> DetectorFinding {
+    pub fn make_d4_finding(source: &str, fault_code: &str, detail: String) -> DetectorFinding {
         let now = Utc::now();
         let uid = format!("evt_d4_{}", Uuid::new_v4().simple());
         let synth_event = OcsfEvent {

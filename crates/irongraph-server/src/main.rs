@@ -25,10 +25,23 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Signed, journal-backed lineage and control projections (shadow only).
+    Hybrid(irongraph_server::hybrid::HybridArgs),
+    /// Join scoped metadata locally and prepare an unsigned page for a trusted signer.
+    PrepareEvidence {
+        #[arg(long)]
+        trust: PathBuf,
+        batch: PathBuf,
+    },
+    /// Compile and strictly validate the v4.1 Cedar policies and v3 registry.
+    VerifyHybrid,
     /// Start the production IronGraph HTTP/JSON server integrated with self-hosted SGLang endpoints.
     Serve {
-        #[arg(long, env = "IRONGRAPH_BIND", default_value = "0.0.0.0:8080")]
+        #[arg(long, env = "IRONGRAPH_BIND", default_value = "127.0.0.1:8080")]
         bind: SocketAddr,
+        /// Operator-managed access file. Required for non-loopback listeners.
+        #[arg(long, env = "IRONGRAPH_ACCESS_FILE")]
+        access: Option<PathBuf>,
         #[arg(
             long,
             env = "SGLANG_VERDICT_URL",
@@ -88,6 +101,31 @@ async fn main() -> anyhow::Result<()> {
     let contracts = ContractBundle::load_from_dir(&cli.contracts_dir)?;
 
     match cli.command {
+        Commands::PrepareEvidence { trust, batch } => {
+            let registry = irongraph_esr::Registry::compile(&contracts)?;
+            let trust: irongraph_lineage::Trust = serde_json::from_slice(&std::fs::read(trust)?)?;
+            trust.validate(&registry)?;
+            let batch: irongraph_lineage::discovery::Batch =
+                serde_json::from_slice(&std::fs::read(batch)?)?;
+            let page = batch.prepare(&trust, &registry)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &serde_json::json!({"signing_bytes_hex":hex::encode(page.signing_bytes()?),"page":page})
+                )?
+            );
+        }
+        Commands::Hybrid(args) => args.run(&contracts).await?,
+        Commands::VerifyHybrid => {
+            let pdp = irongraph_cedar::hybrid::HybridPdp::load()?;
+            pdp.verify_policy_assurance()?;
+            let registry = irongraph_esr::Registry::compile(&contracts)?;
+            println!(
+                "Verified {} ESR kinds, digest {}, Cedar v4.1 strict validation and 11-action assurance passed",
+                registry.kinds().count(),
+                registry.digest
+            );
+        }
         Commands::VerifyCedar => {
             let engine = CedarPolicyEngine::from_policy_source(
                 contracts.manifest.semantic_contracts.cedar_bundle.clone(),
@@ -117,6 +155,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Serve {
             bind,
+            access,
             sglang_verdict_url,
             sglang_verdict_model,
             sglang_api_key,
@@ -127,6 +166,25 @@ async fn main() -> anyhow::Result<()> {
             auto_triage,
             state_dir,
         } => {
+            let access = access
+                .map(irongraph_server::access::Access::load)
+                .transpose()?;
+            anyhow::ensure!(
+                access.is_some() || (bind.ip().is_loopback() && shadow_mode),
+                "supply --access or use local shadow mode"
+            );
+            anyhow::ensure!(
+                access.is_some()
+                    || !state_dir
+                        .as_ref()
+                        .is_some_and(|p| p.join("tenant.id").exists()),
+                "authenticated state requires access file"
+            );
+            if let Some(auth) = &access {
+                if let Some(dir) = &state_dir {
+                    auth.bind_directory(dir)?;
+                }
+            }
             // Mandatory startup Cedar symbolic self-verification
             let cedar_check = CedarPolicyEngine::from_policy_source(
                 contracts.manifest.semantic_contracts.cedar_bundle.clone(),
@@ -194,7 +252,7 @@ async fn main() -> anyhow::Result<()> {
                 "IronGraph production server started"
             );
 
-            let app = build_router(pipeline);
+            let app = irongraph_server::access::protect(build_router(pipeline), access);
             let listener = tokio::net::TcpListener::bind(bind).await?;
             axum::serve(listener, app).await?;
         }

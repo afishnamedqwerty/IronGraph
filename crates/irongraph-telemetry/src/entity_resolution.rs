@@ -107,7 +107,10 @@ impl EntityResolver {
 
         for (k, v) in &event.crypto_join_keys {
             if self.is_permitted_join_key(k) && !v.trim().is_empty() {
-                valid_keys.push(format!("{k}::{v}"));
+                valid_keys.push(format!(
+                    "{:?}",
+                    (&event.metadata.source, acct, &event.actor_kind, k, v)
+                ));
             } else {
                 rejected_forbidden_keys.push(k.clone());
             }
@@ -197,23 +200,15 @@ impl EntityResolver {
                 .insert(native_composite.clone(), id.clone());
             id
         } else {
-            // Multiple cryptographic IDs collided -> deterministic merge to lexicographically smallest ID + audit repair event!
-            fallback_used = false;
-            matched_ids.sort();
-            let primary = matched_ids[0].clone();
-            for ck in &valid_keys {
-                self.key_to_canonical.insert(ck.clone(), primary.clone());
-            }
-            self.native_to_canonical
-                .insert(native_composite.clone(), primary.clone());
-
+            // A conflicting event cannot rewrite both identities and their future joins.
+            fallback_used = true;
+            let primary = native_composite.clone();
             let ev = EntityRepairEvent {
                 repair_id: format!("rep_{}", Uuid::new_v4().simple()),
-                operation: "MERGE".to_string(),
+                operation: "QUARANTINE".to_string(),
                 affected_canonical_ids: matched_ids.clone(),
                 occurred_at: Utc::now(),
-                reason: "Multiple cryptographic join keys converged to one canonical principal"
-                    .to_string(),
+                reason: "Conflicting join keys require independent repair".to_string(),
             };
             self.repairs.insert(ev.repair_id.clone(), ev.clone());
             repair_event = Some(ev);

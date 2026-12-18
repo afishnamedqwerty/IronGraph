@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Bounded customer-side adapters. AWS calls are read-only or KMS MAC operations."""
+import argparse
+import base64
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+from http.client import HTTPConnection, HTTPSConnection
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def aws(*args, payload=None):
+    proc = subprocess.run(["aws", *args, "--output", "json", "--no-cli-pager"],
+                          env={**os.environ, "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "true"},
+                          input=payload or b"", capture_output=True, timeout=30, check=True)
+    return json.loads(proc.stdout)
+
+
+def fingerprint(config, candidate):
+    """Consume a single high-entropy candidate from a local scanner. Send only a scoped digest to KMS."""
+    require(16 <= len(candidate) <= 65536, "candidate must be 16..65536 bytes (exclude weak passwords)")
+    fmt = config.get("format", "API_KEY")
+    require(fmt in ("API_KEY", "PAT", "OAUTH_REFRESH"), "ineligible secret format for equality matching")
+    tags = [config[k] for k in ("tenant", "provider", "account", "version")]
+    require(all(isinstance(v, str) and v.strip() for v in tags), "missing fingerprint scope")
+    key = config["kms_key_arn"]
+    require(re.fullmatch(r"arn:aws:kms:[a-z0-9-]+:\d{12}:key/[a-zA-Z0-9-]+", key), "pin an immutable KMS key ARN")
+    # Length-delimited domain-separated preimage aligned with irongraph_lineage::fingerprint
+    preimage = bytearray(b"irongraph.fingerprint.v1")
+    for part in (config["tenant"].encode(), config["provider"].encode(), config["account"].encode(),
+                 config["version"].encode(), fmt.encode(), candidate):
+        preimage.extend(len(part).to_bytes(8, "big"))
+        preimage.extend(part)
+    hashed = hashlib.sha256(bytes(preimage)).digest()
+    result = aws("kms", "generate-mac", "--key-id", key, "--mac-algorithm", "HMAC_SHA_256",
+                 "--message", "fileb:///dev/stdin", payload=hashed)
+    mac = base64.b64decode(result["Mac"], validate=True)
+    require(result["KeyId"] == key and result["MacAlgorithm"] == "HMAC_SHA_256" and len(mac) == 32,
+            "fingerprint key or algorithm mismatch")
+    return {"key_version": config["version"], "format": fmt, "key_ref": digest(key.encode()), "fingerprint": mac.hex()}
+
+
+def change(kind, origin, target, binding, predicate, now, decision="Verified", expiry=None):
+    return {"kind": kind, "from": origin, "to": target, "binding": binding, "predicate": predicate,
+            "evidence": digest(encode([kind, binding, now, decision])), "decision": decision,
+            "valid_from": now, "valid_until": expiry, "context": None, "action": None,
+            "public": False, "tainted": False, "cost": None}
+
+
+def iam(config):
+    # Resolve only the approved principal and the configured version set.
+    arn = config["user_arn"]
+    match = re.fullmatch(r"arn:aws:iam::(\d{12}):user/(?:[A-Za-z0-9+=,.@_-]+/)*([A-Za-z0-9+=,.@_-]+)", arn)
+    require(match, "expected a single IAM user ARN")
+    account, user = match.groups()
+    require(aws("sts", "get-caller-identity")["Account"] == account, "wrong AWS account")
+    before = aws("iam", "get-user", "--user-name", user)["User"]
+    require(before["Arn"] == arn and before["UserId"] == config["user_id"], "IAM identity changed")
+    result = aws("iam", "list-access-keys", "--user-name", user)
+    require(not result.get("IsTruncated") and not result.get("NextToken") and not result.get("Marker"),
+            "incomplete IAM response")
+    after = aws("iam", "get-user", "--user-name", user)["User"]
+    require(after["Arn"] == arn and after["UserId"] == before["UserId"], "identity changed during read")
+    versions = dict(config["artifacts"])
+    allow_discovery = bool(config.get("allow_discovery", False))
+    require(versions and len(set(versions.values())) == len(versions), "expected distinct version bindings")
+    seen = {}
+    for row in result["AccessKeyMetadata"]:
+        ref = digest(row["AccessKeyId"].encode())
+        require(row["UserName"] == user and row["Status"] in ("Active", "Inactive") and ref not in seen,
+                "unexpected credential metadata")
+        if ref not in versions:
+            if not allow_discovery:
+                require(False, "unexpected credential inventory")
+            versions[ref] = f"aws-iam-key:{account}:{ref[:16]}"
+        seen[ref] = row["Status"]
+    missing = set(versions.keys()) - set(seen.keys())
+    if missing and not allow_discovery:
+        require(False, "missing credential requires independent retirement evidence")
+    now = int(time.time())
+    canary = json.loads(Path(config["canary_file"]).read_bytes())
+    require(canary["producer"] == config["producer"] and canary["scope"] == config["scope"]
+            and canary["passed"] is True and type(canary["at"]) is int and 0 <= now - canary["at"] <= 86400,
+            "no current independent canary")
+    kind = "AUTHENTICATES_AS"
+    changes = [change(kind, versions[k], config["principal"], k, "active_binding", now,
+                      "Verified" if seen[k] == "Active" else "Delete") for k in sorted(seen)]
+    for k in sorted(missing):
+        changes.append(change(kind, versions[k], config["principal"], k, "active_binding", now, "Delete"))
+    coverage = [{"kind": kind, "subject": a["from"], "since": now, "through": now,
+                 "canary_at": canary["at"], "reconciled": True, "permissions_ok": True, "all_pages": True}
+                for a in changes]
+    return now, coverage, changes
+
+
+def agent(config):
+    """Read a trusted EDR export. No process command lines, tokens or file contents."""
+    feed = json.loads(Path(config["export_file"]).read_bytes())
+    now = int(time.time())
+    require(feed["scope"] == config["scope"] and feed["tenant"] == config["tenant"] and
+            0 <= now - feed["observed_at"] <= 120, "stale or mismatched runtime observations")
+    allow_unregistered = bool(config.get("allow_unregistered", False))
+    changes = []
+    for row in feed["runtimes"]:
+        require(row["environment"] in ("endpoint", "saas", "self_hosted", "cloud")
+                and re.fullmatch("[a-f0-9]{64}", row["deployment_digest"]), "invalid runtime deployment")
+        identity = config["instances"].get(row["instance"])
+        if identity is None:
+            require(allow_unregistered, "unregistered runtime or deployment")
+            runtime_id = f"unregistered:{row['environment']}:{digest(encode([row['instance']]))[:16]}"
+            class_id = config.get("unregistered_class", "unregistered-agent-class")
+        else:
+            require(row["environment"] == identity["environment"]
+                    and row["deployment_digest"] == identity["deployment_digest"],
+                    "unregistered runtime or deployment")
+            runtime_id = identity["runtime"]
+            class_id = identity["class"]
+        if row["environment"] == "endpoint":
+            require(row["local_model"] is True or (row["stdio_child"] is True and
+                    row["child_parent_id"] == row["process_id"] and row["process_id"]),
+                    "unconfirmed endpoint process relationship")
+        changes.append(change("INSTANTIATES_CLASS", runtime_id, class_id,
+                              digest(encode([row["instance"], row["deployment_digest"]])),
+                              "attested_runtime", feed["observed_at"], expiry=feed["observed_at"] + 180))
+    require(changes and len({a["from"] for a in changes}) == len(changes), "ambiguous agent export")
+    # Positive observations alone cannot assert completeness or grant tool access.
+    return feed["observed_at"], [], changes
+
+
+def signed_page(config, sequence):
+    now, coverage, changes = {"aws_iam": iam, "agent_export": agent}[config["adapter"]](config)
+    page = {"tenant": config["tenant"], "producer": config["producer"], "scope": config["scope"],
+            "sequence": sequence, "event": digest(encode([sequence, changes])), "observed_at": now,
+            "coverage": coverage, "changes": changes}
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "signed"
+        data.write_bytes(encode(["irongraph.page.v1", page]))
+        sig = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", config["signing_key"],
+                              "-in", data], capture_output=True, check=True, timeout=10).stdout
+    require(len(sig) == 64, "Ed25519 signing failed")
+    return {"page": page, "signature": sig.hex()}
+
+
+def post(config, signed):
+    url = urlsplit(config["endpoint"])
+    require(url.path == "/v3/pages" and url.hostname and not url.username and not url.password
+            and not url.query and not url.fragment, "invalid intake URL")
+    if url.scheme == "https":
+        ctx = ssl.create_default_context(cafile=config.get("ca_file"))
+        if "cert_file" in config:
+            ctx.load_cert_chain(config["cert_file"], config["cert_key"])
+        conn = HTTPSConnection(url.hostname, url.port, timeout=15, context=ctx)
+    else:
+        require(url.scheme == "http" and url.hostname in ("127.0.0.1", "::1"), "TLS required")
+        conn = HTTPConnection(url.hostname, url.port, timeout=15)
+    try:
+        token = Path(config["token_file"]).read_text().strip()
+        require(len(token) >= 32, "invalid ingestion token")
+        conn.request("POST", url.path, encode(signed), {"Content-Type": "application/json",
+                     "Authorization": "Bearer " + token, "X-IronGraph-Tenant": config["tenant"]})
+        response = conn.getresponse()
+        require(response.status == 200, "page rejected")
+        revision = json.loads(response.read(4096))["revision"]
+        require(type(revision) is int and revision > 0, "invalid intake result")
+        return revision
+    finally:
+        conn.close()
+
+
+def collect(config):
+    directory = Path(config["spool"])
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = directory / "cursor.json"
+        pin = digest(encode([config[k] for k in ("tenant", "scope", "producer", "adapter")]))
+        state = json.loads(path.read_bytes()) if path.exists() else {"pin": pin, "next": 1}
+        require(state["pin"] == pin, "spool bound to another stream")
+
+        def persist():
+            with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
+                tmp.write(encode(state))
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+            fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+        if "pending" not in state:
+            state["pending"] = signed_page(config, state["next"])
+            persist()
+        revision = post(config, state["pending"])
+        state["next"] += 1
+        del state["pending"]
+        persist()
+        return {"revision": revision, "next_sequence": state["next"]}
+
+
+def federation(config):
+    """Render reviewed policy candidates. No IAM or SCM writes."""
+    account = config["account"]
+    repo, branch, vpce = (config[k] for k in ("repository", "branch", "source_vpce"))
+    require(re.fullmatch(r"\d{12}", account) and re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII)
+            and re.fullmatch(r"[\w./-]+", branch, re.ASCII) and ".." not in branch
+            and re.fullmatch("vpce-[a-f0-9]{8,17}", vpce), "expected exact AWS, repository, branch and endpoint")
+    host = "token.actions.githubusercontent.com"
+    subject = f"repo:{repo}:ref:refs/heads/{branch}"
+    bound = {"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*",
+             "Condition": {"StringNotEquals": {"aws:SourceVpce": vpce}}}]}
+    trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+             "Principal": {"Federated": f"arn:aws:iam::{account}:oidc-provider/{host}"},
+             "Action": "sts:AssumeRoleWithWebIdentity", "Condition": {"StringEquals": {
+                 host + ":aud": "sts.amazonaws.com", host + ":sub": subject}}}]}
+    return {"context_draft": bound, "federation_trust_draft": trust,
+            "review_digest": digest(encode([bound, trust])), "applied": False}
+
+
+def dry_run(config, now):
+    """Replay one reviewed AWS SourceVpce restriction against successful accesses."""
+    proposal = federation(config)
+    audit = json.loads(Path(config["audit_file"]).read_bytes())
+    start, end = audit["since"], audit["through"]
+    require(type(start) is int and type(end) is int and start >= 0 and end-start >= 7*86400
+            and 0 <= now-end <= 86400 and audit["complete"] is True
+            and audit["account"] == config["account"] and audit["principal"] == config["principal"]
+            and audit["review_digest"] == proposal["review_digest"], "dry-run scope, time or coverage invalid")
+    consumers = set(config["authorized_consumers"])
+    require(consumers and all(isinstance(x, str) and x.strip() for x in consumers), "no declared consumers")
+    observed, requests = set(), set()
+    denials = 0
+    unknown = 0
+    for event in audit["uses"]:
+        require(type(event["at"]) is int and start <= event["at"] < end and event["request_id"]
+                and event["request_id"] not in requests, "invalid or duplicate request")
+        requests.add(event["request_id"])
+        if event["consumer"] not in consumers:
+            unknown += 1
+            continue
+        observed.add(event["consumer"])
+        if event.get("source_vpce") != config["source_vpce"]:
+            denials += 1
+    return {"review_digest":proposal["review_digest"], "requests":len(requests),
+            "authorized_denials":denials, "unknown_consumers":unknown, "unseen_consumers":len(consumers-observed),
+            "dry_run_passed":not denials and not unknown and consumers == observed, "applied":False}
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["collect", "fingerprint", "federation", "dry-run"])
+    parser.add_argument("config", type=Path)
+    args = parser.parse_args()
+    config = json.loads(args.config.read_bytes())
+    if args.action == "fingerprint":
+        result = fingerprint(config, sys.stdin.buffer.read(65537))
+    elif args.action == "dry-run":
+        result = dry_run(config, int(time.time()))
+    elif args.action == "federation":
+        result = federation(config)
+    else:
+        result = collect(config)
+    print(json.dumps(result))
+    if result.get("dry_run_passed") is False:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        reason = str(error)[:200] if isinstance(error, (ValueError, KeyError, OSError)) else type(error).__name__
+        sys.exit(f"Adapter failed ({type(error).__name__}): {reason}")
+

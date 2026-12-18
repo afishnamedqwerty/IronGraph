@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IronGraph Hybrid Verdict Schema v3.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict_schema_version",
+    "triage_class",
+    "severity",
+    "hypotheses",
+    "decisive_evidence",
+    "proposed_actions"
+  ],
+  "properties": {
+    "verdict_schema_version": { "type": "string", "const": "3.0.0" },
+    "triage_class": { "type": "string", "enum": ["TRUE_POSITIVE", "BENIGN_POSITIVE", "FALSE_POSITIVE", "INDETERMINATE"] },
+    "severity": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] },
+    "hypotheses": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "statement", "supporting", "refuting", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "statement": { "type": "string" },
+          "supporting": { "type": "array", "items": { "type": "string", "pattern": "^[EGNCUD](0[1-9]|[1-9][0-9])$" } },
+          "refuting": { "type": "array", "items": { "type": "string", "pattern": "^[EGNCUD](0[1-9]|[1-9][0-9])$" } },
+          "status": { "type": "string", "enum": ["SUPPORTED", "REFUTED", "INCONCLUSIVE"] }
+        }
+      }
+    },
+    "decisive_evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[EGNCUD](0[1-9]|[1-9][0-9])$" }
+    },
+    "proposed_actions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "AutoCloseSituation",
+          "BlockUnregisteredSecretConsumer",
+          "QuarantineSecretArtifact",
+          "RevokePubliclyExposedCredential",
+          "InvokeKillSwitchInstance",
+          "InvokeKillSwitchClass",
+          "InvokeKillSwitchFleet",
+          "ThrottleIntegrationEgress",
+          "EmitCaepSessionRevoked",
+          "RevokeOAuthClient",
+          "ExecuteTier0Playbook"
+        ]
+      }
+    }
+  }
+}

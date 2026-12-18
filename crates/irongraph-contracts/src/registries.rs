@@ -51,7 +51,10 @@ impl EdgeSemanticsRegistry {
     }
 
     pub fn get_edge(&self, kind: &str) -> Option<&EsrEdgeSpec> {
-        let base_kind = kind.split(':').next().unwrap_or(kind);
+        let base_kind = match kind.split_once(':') {
+            Some(("HAS_OAUTH_SCOPE", scope)) if !scope.is_empty() => "HAS_OAUTH_SCOPE",
+            _ => kind,
+        };
         self.edges.iter().find(|e| e.kind == base_kind)
     }
 
@@ -273,6 +276,40 @@ impl ContractBundle {
             "policies/track_a.cedar",
         ))?;
 
+        let mut kinds = HashSet::new();
+        for spec in &esr.edges {
+            anyhow::ensure!(
+                kinds.insert(&spec.kind) && !spec.kind.is_empty() && spec.hub_fanout_threshold > 0,
+                "invalid or duplicate ESR kind {}",
+                spec.kind
+            );
+        }
+        let mut ids = HashSet::new();
+        let mut sources = HashSet::new();
+        for c in &collectors.collectors {
+            anyhow::ensure!(
+                !c.collector_id.is_empty()
+                    && ids.insert(&c.collector_id)
+                    && sources.insert(&c.source),
+                "duplicate or invalid collector {}",
+                c.collector_id
+            );
+            anyhow::ensure!(
+                freshness
+                    .sources
+                    .get(&c.source)
+                    .is_some_and(|s| s.freshness_bound_seconds == c.freshness_bound_seconds
+                        && s.freshness_bound_seconds > 0)
+                    && c.canary_sla_seconds > 0,
+                "invalid freshness registration for {}",
+                c.source
+            );
+            anyhow::ensure!(
+                c.emitted_edge_kinds.iter().all(|k| kinds.contains(k)),
+                "unmapped collector kind for {}",
+                c.source
+            );
+        }
         Ok(Self {
             manifest,
             esr,

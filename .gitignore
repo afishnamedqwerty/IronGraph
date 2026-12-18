@@ -25,3 +25,12 @@ junkyard/
 .DS_Store
 *.pem
 *.key
+
+/gatehouse/target/
+*.sqlite
+*.sqlite-*
+
+# Private deployment files
+*.token
+*.der
+/irongraph-install/

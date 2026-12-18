@@ -47,6 +47,9 @@ const NHI_AND_MCP_KINDS: &[&str] = &[
     "GCPServiceAccount",
     "AzureServicePrincipal",
     "LLMAgent",
+    "AgentClass",
+    "EndpointAgentRuntime",
+    "Workload",
     "MCPServer",
     "VendorIntegration",
     "BuildRunner",
@@ -96,9 +99,14 @@ impl SpeculativeGraphGatekeeper {
             None => block_reasons.push(format!(
                 "Target principal '{target_principal_id}' not found in graph"
             )),
-            Some(node) if node.tier0_reachability.status == ReachabilityStatus::UnknownStale => {
+            Some(node)
+                if !matches!(
+                    node.tier0_reachability.status,
+                    ReachabilityStatus::ReachableWithinHorizon | ReachabilityStatus::BeyondHorizon
+                ) =>
+            {
                 block_reasons.push(format!(
-                    "Cannot verify remediation on stale graph state for '{target_principal_id}'"
+                    "Cannot verify remediation without fresh baseline exposure for '{target_principal_id}'"
                 ));
             }
             _ => {}
@@ -213,6 +221,14 @@ impl SpeculativeGraphGatekeeper {
         let mut rendered_chains = Vec::new();
         let mut block_reasons = Vec::new();
 
+        let invalid_admission = !speculative.admission_faults.is_empty()
+            || diff
+                .added_edges
+                .iter()
+                .any(|e| speculative.admission_fault(e).is_some());
+        if invalid_admission {
+            block_reasons.push("Unresolved graph admission fault".into());
+        }
         // Criterion (a): Any non-Tier-0 principal transitions from UNREACHABLE (or newly introduced) to reachable.
         for node in speculative.all_nodes() {
             if speculative.is_tier0(&node.id) {
@@ -259,7 +275,7 @@ impl SpeculativeGraphGatekeeper {
         // Criterion (c): Cross-trust-boundary NHI or MCP agent escalation edge.
         let mut cross_trust_nhi = Vec::new();
         for edge in &diff.added_edges {
-            if !edge.is_control_edge {
+            if !speculative.esr.is_control_edge(&edge.kind) {
                 continue;
             }
             let from_node = speculative.get_node(&edge.start);
@@ -287,6 +303,8 @@ impl SpeculativeGraphGatekeeper {
 
         let verdict = if block_reasons.is_empty() {
             SpeculativeGateVerdict::Passed
+        } else if invalid_admission {
+            SpeculativeGateVerdict::HardBlocked
         } else if let Some(ra) = &diff.risk_acceptance {
             let distinct: HashSet<&str> = ra.signers.iter().map(|s| s.as_str()).collect();
             let now = Utc::now();

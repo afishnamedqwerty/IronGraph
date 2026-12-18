@@ -13,3 +13,5 @@ irongraph-telemetry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+irongraph-lineage.workspace = true
+irongraph-esr.workspace = true

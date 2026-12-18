@@ -126,11 +126,21 @@ spec:
         app: irongraph-server
         spiffe.io/workload: irongraph-server
     spec:
+      volumes:
+        - name: tenant-access
+          secret:
+            secretName: irongraph-access
       containers:
         - name: irongraph-server
+          volumeMounts:
+            - name: tenant-access
+              mountPath: /run/irongraph
+              readOnly: true
           image: ghcr.io/irongraph/irongraph-server:v2.1.0
           args: ["serve"]
           env:
+            - name: IRONGRAPH_ACCESS_FILE
+              value: /run/irongraph/access.json
             - name: IRONGRAPH_BIND
               value: "0.0.0.0:8080"
             - name: SGLANG_VERDICT_URL
@@ -148,8 +158,7 @@ spec:
           ports:
             - containerPort: 8080
           readinessProbe:
-            httpGet:
-              path: /health
+            tcpSocket:
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10

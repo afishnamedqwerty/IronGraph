@@ -1,0 +1,22 @@
+# IronGraph Hybrid v3.2 Two-Tier Contract Manifest (§7.1)
+manifest_type: production_shadow
+manifest_version: "3.2.0"
+model_artifact: inkling-2-mini-secgraph-v3.0-shadow
+summarizer_artifact: secgraph-summarizer-v2.1.1
+calibrator_artifact: secgraph-bayesian-calibrator-2026.12.17
+tier1_model_coupled_contracts:
+  ocsf_schema: "1.10.0"
+  esr_semantic: "3.0.0"
+  payload_schema: "3.0.0"
+  verdict_schema: "3.0.0"
+  tool_api: "3.0.0"
+  prompt: "9.0.0"
+  cedar_schema: "4.1.0"
+tier2_operational_contracts:
+  esr_vendor_mappings: "3.0.0"
+  collector_models: "1.2.0"
+  freshness_coverage_registry: "1.3.0"
+  awf_registry: "1.1.0"
+  tier0_registry: "2.2.0"
+  cedar_bundle: "4.1.0"
+autonomy_enabled: false

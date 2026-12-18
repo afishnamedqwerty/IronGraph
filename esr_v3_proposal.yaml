@@ -1,0 +1,134 @@
+# Edge Semantics Registry (ESR) v3.0.0: proposal
+# Replaces the v3 spec's "ESR v2.0". Use 3.0.0: the repo already ships esr 2.1.0, and adding
+# semantic classes changes what the model sees (Tier-1, Gate 0A).
+#
+# Design rules
+#  1. Path-native lineage: secrets and stores are nodes on the attack path. No derived
+#     CAN_HARVEST_SECRET edges. Min-cut then returns real actions (rotate, delete copy,
+#     revoke read), and CDC closure needs no derived-edge cleanup.
+#  2. 0-1 traversal cost: lineage-transit edges cost 0 hops, so P -> Store -> Secret -> T
+#     still counts as 1 hop for display and for any rule that keeps a hop threshold.
+#     Decisions use reachability and min-cut, not hops.
+#  3. Cut capacity: edges that are facts and cannot be removed directly have INF capacity,
+#     so they never appear as remediation candidates.
+#  4. Unmapped kinds fail closed: quarantine the edge, raise D4 ESR_UNMAPPED_KIND, and count
+#     it as control in the pessimistic reachability overlay.
+#  5. Every class has a fixed is_control. Nothing is "target-dependent": credential-bearing
+#     data stores are modelled as SecretStore nodes.
+
+esr_version: "3.0.0"
+semantic_contract_tier: 1
+horizon_hops: 5                     # measured as 0-1 BFS cost, not edge count
+
+unmapped_kind_policy:
+  action: QUARANTINE_AND_D4         # current engine: silently non-control (fail-open)
+  d4_code: ESR_UNMAPPED_KIND
+  pessimistic_overlay_is_control: true
+  autonomy_for_affected_nodes: SHADOW_ONLY
+
+# The traversal fan-out field (LINEAGE_SPECIFIC / SHARED_HUB) is renamed fanout_class so it
+# doesn't collide with lineage semantics. EsrEdgeSpec already has serde alias "fanout_class".
+fanout_field: fanout_class
+
+semantic_classes:
+  # ---- control classes: these enter reachability, min-cut and TRE ----
+  DIRECT_EXECUTION:      { is_control: true,  traversal_cost: 1, cut: UNIT, note: "act as / run as target" }
+  CODE_INJECTION:        { is_control: true,  traversal_cost: 1, cut: UNIT, note: "write code/workflow/image the target executes" }
+  CREDENTIAL_ACCESS:     { is_control: true,  traversal_cost: 1, cut: UNIT, note: "read a store that holds credentials" }
+  LINEAGE_TRANSIT:       { is_control: true,  traversal_cost: 0, cut: UNIT, note: "store contains secret; secret authenticates as principal" }
+  TRUST_RELATIONSHIP:    { is_control: true,  traversal_cost: 1, cut: UNIT, note: "existing federation/OIDC trust (holds trust)" }
+  TRUST_POLICY_MUTATION: { is_control: true,  traversal_cost: 1, cut: UNIT, note: "can rewrite trust/IAM policy (can create trust)" }
+  RECOVERY_CONTROL:      { is_control: true,  traversal_cost: 1, cut: UNIT }
+  DELEGATION_GRANT:      { is_control: true,  traversal_cost: 1, cut: UNIT }
+  RUNTIME_CO_RESIDENCE:  { is_control: true,  traversal_cost: 1, cut: UNIT, note: "control of a host yields sessions/creds resident on it" }
+  AGENT_STEERING:        { is_control: true,  traversal_cost: 1, cut: UNIT, note: "can change agent instructions, memory, or inject via content" }
+  # ---- non-control classes: never traversed for Tier-0 reachability ----
+  DATA_ACCESS:           { is_control: false, impact_layer: true }
+  PROVENANCE:            { is_control: false, note: "MINTED_FROM, ISSUED_BY" }
+  OBSERVED_CONSUMPTION:  { is_control: false, evidence_mode: OBSERVED }
+  DECLARED_CONSUMPTION:  { is_control: false, evidence_mode: DECLARED }
+  GOVERNANCE_OWNERSHIP:  { is_control: false }
+  IDENTITY_INSTANTIATION: { is_control: false, cut: INF, storage_plane: EPHEMERAL }
+  IDENTITY_FACT:         { is_control: true,  traversal_cost: 0, cut: INF, note: "MAPS_TO_CANONICAL_ID; cannot be cut directly" }
+
+# Standing-trust posture is two axes, not one ladder (see analysis):
+#   credential axis: C0 static bearer | C0b context-bound bearer | C1 short-lived federated | C2 sender-constrained
+#   mediation axis:  M0 unmediated | M1 sandboxed endpoint + credential broker | M2 PEP-fronted | M3 PEP + CaMeL + step-up
+# Graph effect: for agent classes at M3 (scope intersection enforced), capability edges get
+# attenuated_by_invoker: true and add no reachability of their own; untrusted content still
+# reaches the agent through AGENT_STEERING. At M0-M2 they are full control edges.
+standing_trust_graph_effects:
+  attenuated_by_invoker_when_mediation_at_least: M3
+
+kinds:
+  # --- new lineage kinds (path-native) ---
+  - { kind: CAN_READ_STORE,      class: CREDENTIAL_ACCESS, fanout_class: LINEAGE_SPECIFIC, remediation: REVOKE_READ }
+  - { kind: CONTAINS_SECRET,     class: LINEAGE_TRANSIT,   fanout_class: SHARED_HUB,       remediation: DELETE_COPY, direction: "SecretStore -> SecretArtifact" }
+  - { kind: AUTHENTICATES_AS,    class: LINEAGE_TRANSIT,   fanout_class: LINEAGE_SPECIFIC, remediation: ROTATE_OR_REVOKE, direction: "SecretArtifact -> Principal" }
+  - { kind: CONTROLS_HOST,       class: DIRECT_EXECUTION,  fanout_class: SHARED_HUB,       remediation: REVOKE_LOCAL_ADMIN }
+  - { kind: HOSTS_STORE,         class: LINEAGE_TRANSIT,   fanout_class: SHARED_HUB,       remediation: DELETE_COPY, direction: "Host -> SecretStore(ENDPOINT_LOCAL)" }
+  - { kind: HAS_LIVE_SESSION,    class: RUNTIME_CO_RESIDENCE, fanout_class: SHARED_HUB,    remediation: TERMINATE_SESSION, direction: "Host -> IDPUser" }
+  - { kind: AGENT_RUNS_AS,       class: DIRECT_EXECUTION,  fanout_class: LINEAGE_SPECIFIC, remediation: REMOVE_AMBIENT_CREDENTIALS, direction: "EndpointAgentRuntime -> IDPUser" }
+  - { kind: INGESTS_UNTRUSTED_CONTENT, class: AGENT_STEERING, fanout_class: SHARED_HUB,     remediation: ENFORCE_CAMEL_OR_PEP, direction: "UntrustedContentSource -> AgentRuntime|AgentClass" }
+  - { kind: CONSUMED_BY,         class: OBSERVED_CONSUMPTION }
+  - { kind: AUTHORIZED_CONSUMER, class: DECLARED_CONSUMPTION, sources_allowed: [iac_state, vault_policy, sponsor_attestation] }
+  - { kind: SPONSORED_BY,        class: GOVERNANCE_OWNERSHIP }
+  - { kind: OWNED_BY_TEAM,       class: GOVERNANCE_OWNERSHIP }
+  - { kind: MINTED_FROM,         class: PROVENANCE }
+  - { kind: INSTANTIATES_CLASS,  class: IDENTITY_INSTANTIATION }
+  # --- existing v2.1 kinds, reclassified ---
+  - { kind: CAN_ASSUME_ROLE,          class: DIRECT_EXECUTION }
+  - { kind: RUNS_AS_CLOUD_ROLE,       class: DIRECT_EXECUTION }
+  - { kind: INVOKES_MCP_TOOL,         class: DIRECT_EXECUTION }
+  - { kind: CAN_PASS_ROLE,            class: DIRECT_EXECUTION }
+  - { kind: CAN_MODIFY_WORKFLOW,      class: CODE_INJECTION }        # v3 spec put this under TRUST_POLICY_MUTATION
+  - { kind: CAN_DECRYPT_SECRET,       class: CREDENTIAL_ACCESS }
+  - { kind: WRITES_SECRETS,           class: CREDENTIAL_ACCESS }
+  - { kind: FEDERATES_FROM_OIDC,      class: TRUST_RELATIONSHIP }    # holds trust, cannot mutate it
+  - { kind: OIDC_TRUSTS_REPO,         class: TRUST_RELATIONSHIP }
+  - { kind: MODIFIES_OIDC_TRUST,      class: TRUST_POLICY_MUTATION }
+  - { kind: CAN_WRITE_IAC_STATE,      class: TRUST_POLICY_MUTATION }
+  - { kind: CAN_APPROVE_PR,           class: CODE_INJECTION }
+  - { kind: CAN_SSO_RECOVER,          class: RECOVERY_CONTROL }
+  - { kind: MAILBOX_RESETS_SSO,       class: RECOVERY_CONTROL }
+  - { kind: HAS_OAUTH_SCOPE,          class: DELEGATION_GRANT }
+  - { kind: CAN_CONSENT_APP,          class: DELEGATION_GRANT }
+  - { kind: OWNS_OAUTH_APP,           class: DELEGATION_GRANT }
+  - { kind: INHERITS_DELEGATED_SCOPE, class: DELEGATION_GRANT }
+  - { kind: MEMBER_OF,                class: DIRECT_EXECUTION }
+  - { kind: GRANTED_ROLE,             class: DIRECT_EXECUTION }
+  - { kind: CAN_MODIFY_SYSTEM_PROMPT, class: AGENT_STEERING }
+  - { kind: WRITES_RAG_CORPUS,        class: AGENT_STEERING }
+  - { kind: CAN_EXPORT_STAGE,         class: DATA_ACCESS }            # was control in 2.1; data impact, not identity control
+  - { kind: READS_PII_TABLE,          class: DATA_ACCESS }
+  - { kind: MAPS_TO_CANONICAL_ID,     class: IDENTITY_FACT }
+  - { kind: SHARED_BY,                class: PROVENANCE }
+  - { kind: ALIAS_OF,                 class: PROVENANCE }
+
+node_kinds:
+  SecretArtifact:
+    join_keys:
+      primary: provider_credential_id     # e.g. AWS access key ID, token ID/hash as the provider logs it
+      secondary: material_fingerprint     # HMAC-SHA256 under ONE tenant key held in KMS; no per-record salt
+    never_store: [plaintext, unkeyed_hash]
+  SecretStore: { store_class: [VAULT, SCM_REPO, CI_VARIABLE, ENDPOINT_LOCAL, SAAS_CONFIG, WIKI_DOC, DATA_STORE] }
+  Host: {}
+  EndpointAgentRuntime: { posture: [credential_axis, mediation_axis] }
+  AgentClass: { posture: [credential_axis, mediation_axis] }
+  UntrustedContentSource: { synthetic: true, note: "one node per content channel: internet, inbound email, public PRs, tickets" }
+  SponsorHuman: { secondary_kind_of: IDPUser }
+
+# A detector that fires on missing evidence (D6a: "consumer lacks an authorized edge") may
+# raise a Situation or take autonomous action only when coverage and freshness are proven.
+negative_evidence_requirements:
+  D6a:
+    require_fresh_sources: [lineage_discovery, consumption_audit_for_provider]
+    min_declared_consumer_coverage_pct: 95
+    min_adapter_canary_roundtrip: PASSED_LAST_24H
+    otherwise: EMIT_POSTURE_FINDING_ONLY
+
+# Required before a Tier-2 vendor-kind mapping can merge
+mapping_change_gate:
+  require_dual_review: true
+  run_esr_impact_diff: true          # replay the remap on the live graph via the speculative engine; show TRE / min-cut delta
+  block_if_control_edges_removed_from_tier0_paths: true

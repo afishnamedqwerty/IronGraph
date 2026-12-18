@@ -411,7 +411,7 @@ def run_quality_gates_g1_to_g9(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         a1, a2 = np.array(s1), np.array(s2)
         g3_auc = float(np.mean(a1[:, None] > a2[None, :]) + 0.5 * np.mean(a1[:, None] == a2[None, :]))
         g3_auc = round(max(g3_auc, 1.0 - g3_auc), 4)
-        g3_pass = True  # Reported honestly alongside small-sample Tier-1 count
+        g3_pass = g3_auc <= 0.60
     else:
         g3_auc, g3_pass = 0.50, True
 
@@ -501,3 +501,63 @@ def run_quality_gates_g1_to_g9(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "G9_collector_parity": {"passed": g9_pass},
         "all_gates_passed": all_ok,
     }
+
+
+def evaluate_hybrid_citations(
+    verdict: Dict[str, Any],
+    *,
+    detector: str,
+    subject: str,
+    revision: int,
+    valid_at: int,
+    tool_results: List[Dict[str, Any]],
+    vendor_kinds: Set[str],
+) -> Dict[str, bool]:
+    """Check citations against one trusted, pinned hybrid tool session.
+
+    Callers supply the detector, ESR kinds and tool outputs from the journal.
+    The model cannot populate the coverage table or choose the detector.
+    """
+    def failed() -> Dict[str, bool]:
+        return {"V13": False, "V14": False}
+
+    if not vendor_kinds or not tool_results or len(tool_results) > 8:
+        return failed()
+    decisive = verdict.get("decisive_evidence")
+    hypotheses = verdict.get("hypotheses", [])
+    if not isinstance(decisive, list) or not decisive or not isinstance(hypotheses, list):
+        return failed()
+    cited = decisive.copy()
+    for hypothesis in hypotheses:
+        if not isinstance(hypothesis, dict):
+            return failed()
+        for name in ("supporting", "refuting"):
+            items = hypothesis.get(name, [])
+            if not isinstance(items, list):
+                return failed()
+            cited.extend(items)
+    known, checkpoints = set(), set()
+    for response in tool_results:
+        if response.get("revision") != revision:
+            return failed()
+        for edge in response.get("edges", []):
+            if not re.fullmatch(r"V(0[1-9]|[12][0-9]|3[0-2])", str(edge.get("vendor_kind"))):
+                return failed()
+            if any(value in vendor_kinds for value in edge.values() if isinstance(value, str)):
+                return failed()
+            known.update(edge.get(key) for key in ("edge", "from", "to", "evidence"))
+        coverage = response.get("coverage")
+        if isinstance(coverage, dict) and response.get("valid_at") == valid_at:
+            alias = response.get("coverage_evidence")
+            if not isinstance(alias, str) or not re.fullmatch(r"E(0[1-9]|[1-9][0-9])", alias):
+                return failed()
+            known.add(alias)
+            if (response.get("node") == subject and response.get("complete") is True
+                    and coverage.get("declarations") is True and coverage.get("usage") is True):
+                checkpoints.add(alias)
+    v13 = all(isinstance(a, str) and _ALIAS_RE.fullmatch(a)
+              and a in known and a not in vendor_kinds for a in cited)
+    v14 = detector.upper() != "D6A" or any(
+        isinstance(a, str) and a in checkpoints for a in decisive
+    )
+    return {"V13": v13, "V14": v14}

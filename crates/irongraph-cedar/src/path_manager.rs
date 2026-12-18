@@ -99,7 +99,7 @@ impl PathManagementLoop {
     /// Transitions only to `TicketMarkedDoneAwaitingCdc`.
     pub fn mark_ticket_done(&self, remediation_id: &str) -> Option<PathRemediationRecord> {
         let mut entry = self.records.get_mut(remediation_id)?;
-        if entry.state != PathRemediationState::ClosedVerified {
+        if entry.state == PathRemediationState::PrOpenedSpeculativeVerified {
             entry.state = PathRemediationState::TicketMarkedDoneAwaitingCdc;
         }
         Some(entry.clone())
@@ -131,7 +131,16 @@ impl PathManagementLoop {
                     .map(|eid| entry.cut_edge_ids.iter().any(|c| c == eid))
                     .unwrap_or(false);
 
-                if entry.target_principal_id == d.node_id && is_verified_pr && edge_matches {
+                if entry.target_principal_id == d.node_id
+                    && is_verified_pr
+                    && edge_matches
+                    && entry.speculative_gate_result.verdict == SpeculativeGateVerdict::Passed
+                    && matches!(
+                        d.old_status,
+                        ReachabilityStatus::ReachableWithinHorizon
+                            | ReachabilityStatus::BeyondHorizon
+                    )
+                {
                     entry.state = PathRemediationState::ClosedVerified;
                     entry.closed_verified_at = Some(Utc::now());
                     newly_closed.push(entry.clone());

@@ -1,0 +1,79 @@
+esr_version: "3.0.0"
+horizon_cost: 5
+default_admission: QUARANTINE_AND_D4
+default_fanout_new: SHARED_HUB
+classes:
+  DIRECT_EXECUTION: 1
+  CODE_INJECTION: 1
+  CREDENTIAL_ACCESS: 1
+  LINEAGE_TRANSIT: 0
+  TRUST_RELATIONSHIP: 1
+  TRUST_POLICY_MUTATION: 1
+  RECOVERY_CONTROL: 1
+  DELEGATION_GRANT: 1
+  RUNTIME_CO_RESIDENCE: 1
+  AGENT_STEERING: 1
+  IDENTITY_FACT: 0
+  DATA_ACCESS: null
+  PROVENANCE: null
+  OBSERVED_CONSUMPTION: null
+  DECLARED_CONSUMPTION: null
+  GOVERNANCE_OWNERSHIP: null
+  IDENTITY_INSTANTIATION: null
+# [class, subject role, object role, evidence predicate, remediation]
+kinds:
+  HAS_OAUTH_SCOPE:          [DELEGATION_GRANT, Principal, Grant, effective_scope, REVOKE_GRANT]
+  OWNS_OAUTH_APP:           [DELEGATION_GRANT, Principal, OAuthApp, can_manage_credentials, REVOKE_GRANT]
+  CAN_CONSENT_APP:          [DELEGATION_GRANT, Principal, OAuthApp, consent_power, REVOKE_GRANT]
+  CAN_SSO_RECOVER:          [RECOVERY_CONTROL, Principal, Principal, recovery_authority, REVOKE_RECOVERY_CHANNEL]
+  MAILBOX_RESETS_SSO:       [RECOVERY_CONTROL, Mailbox, Principal, sufficient_for_reset, REVOKE_RECOVERY_CHANNEL]
+  MEMBER_OF:                [DIRECT_EXECUTION, Principal, Group, effective_membership, REMOVE_MEMBERSHIP]
+  CAN_ASSUME_ROLE:          [DIRECT_EXECUTION, Principal, Role, joint_policy_allows, RESTRICT_TRUST_POLICY]
+  CAN_PASS_ROLE:            [DIRECT_EXECUTION, Principal, Role, pass_and_execute, REVOKE_GRANT]
+  CAN_WRITE_IAC_STATE:      [TRUST_POLICY_MUTATION, Principal, State, effective_policy_change, REVOKE_GRANT]
+  CAN_DECRYPT_SECRET:       [CREDENTIAL_ACCESS, Principal, SecretStore, ciphertext_and_decrypt, REVOKE_READ]
+  FEDERATES_FROM_OIDC:      [TRUST_RELATIONSHIP, Workload, Role, issuer_subject_audience, RESTRICT_TRUST_POLICY]
+  CAN_APPROVE_PR:           [CODE_INJECTION, Principal, Workflow, sufficient_to_release, REVOKE_GRANT]
+  CAN_MODIFY_WORKFLOW:      [CODE_INJECTION, Principal, Workflow, executable_change, REVOKE_GRANT]
+  WRITES_SECRETS:           [CODE_INJECTION, Principal, Workload, trusted_input_substitution, REVOKE_GRANT]
+  RUNS_AS_CLOUD_ROLE:       [DIRECT_EXECUTION, Workload, Role, execution_binding, REVOKE_GRANT]
+  OIDC_TRUSTS_REPO:         [TRUST_RELATIONSHIP, Workflow, Role, repo_ref_environment, RESTRICT_TRUST_POLICY]
+  GRANTED_ROLE:             [DIRECT_EXECUTION, Principal, Role, effective_membership, REVOKE_GRANT]
+  CAN_EXPORT_STAGE:         [DATA_ACCESS, Principal, Resource, export_allowed, NONE]
+  READS_PII_TABLE:          [DATA_ACCESS, Principal, Resource, read_allowed, NONE]
+  INVOKES_MCP_TOOL:         [DIRECT_EXECUTION, Agent, Tool, effective_tool_grant, REVOKE_GRANT]
+  INHERITS_DELEGATED_SCOPE: [DELEGATION_GRANT, Agent, Grant, scope_intersection, REVOKE_GRANT]
+  WRITES_RAG_CORPUS:        [AGENT_STEERING, Principal, Agent, influence_verified, REVOKE_GRANT]
+  CAN_MODIFY_SYSTEM_PROMPT: [AGENT_STEERING, Principal, Agent, active_revision, REVOKE_GRANT]
+  MAPS_TO_CANONICAL_ID:     [IDENTITY_FACT, Principal, Principal, proven_equivalence, NONE]
+  SHARED_BY:                [PROVENANCE, Principal, Principal, attribution, NONE]
+  ALIAS_OF:                 [PROVENANCE, Principal, Principal, candidate_match, NONE]
+  MODIFIES_OIDC_TRUST:      [TRUST_POLICY_MUTATION, Principal, Role, policy_write, REVOKE_GRANT]
+  CAN_READ_STORE:           [CREDENTIAL_ACCESS, Principal, SecretStore, object_reveal, REVOKE_READ]
+  CONTAINS_SECRET:          [LINEAGE_TRANSIT, SecretStore, SecretArtifact, retrievable_copy, DELETE_COPY]
+  AUTHENTICATES_AS:         [LINEAGE_TRANSIT, SecretArtifact, Principal, active_binding, ROTATE_OR_REVOKE]
+  CONTROLS_HOST:            [DIRECT_EXECUTION, Principal, Host, effective_host_control, REVOKE_LOCAL_ADMIN]
+  HOSTS_STORE:              [LINEAGE_TRANSIT, Host, SecretStore, accessible_to_controller, REMOVE_LOCAL_STORE]
+  HAS_LIVE_SESSION:         [RUNTIME_CO_RESIDENCE, Host, Principal, usable_session, TERMINATE_SESSION]
+  AGENT_RUNS_AS:            [DIRECT_EXECUTION, Agent, Principal, effective_authority, REMOVE_AMBIENT_CREDENTIALS]
+  INGESTS_UNTRUSTED_CONTENT: [AGENT_STEERING, UntrustedContentSource, Agent, influence_verified, RESTRICT_CHANNEL]
+  CONSUMED_BY:              [OBSERVED_CONSUMPTION, SecretArtifact, Principal, successful_use, NONE]
+  AUTHORIZED_CONSUMER:      [DECLARED_CONSUMPTION, SecretArtifact, Principal, approved_intent, NONE]
+  SPONSORED_BY:             [GOVERNANCE_OWNERSHIP, Asset, Human, signed_attestation, NONE]
+  OWNED_BY_TEAM:            [GOVERNANCE_OWNERSHIP, Asset, Team, directory_binding, NONE]
+  MINTED_FROM:              [PROVENANCE, SecretArtifact, Grant, issuance_record, NONE]
+  INSTANTIATES_CLASS:       [IDENTITY_INSTANTIATION, Runtime, AgentClass, attested_runtime, NONE]
+  ISSUED_BY:                [PROVENANCE, SecretArtifact, Issuer, issuance_record, NONE]
+  CREATED_BY:               [PROVENANCE, Asset, Principal, audit_actor, NONE]
+  MODIFIED_BY:              [PROVENANCE, Asset, Principal, audit_actor, NONE]
+  DEPLOYED_BY:              [PROVENANCE, Workload, Principal, deployment_record, NONE]
+  STORED_BY:                [PROVENANCE, Copy, Principal, write_record, NONE]
+  RETRIEVED_BY:             [OBSERVED_CONSUMPTION, Copy, Principal, read_receipt, NONE]
+  INVOKED_BY:               [OBSERVED_CONSUMPTION, Runtime, Principal, signed_invocation, NONE]
+  CALLED_TOOL:              [OBSERVED_CONSUMPTION, Runtime, Tool, decision_receipt, NONE]
+  ACCESSED_RESOURCE:        [OBSERVED_CONSUMPTION, Principal, Resource, audit_outcome, NONE]
+  CAN_ACCESS_RESOURCE:      [DATA_ACCESS, Principal, Resource, effective_operation, NONE]
+  TOOL_ACTS_AS:             [DIRECT_EXECUTION, Tool, Principal, downstream_binding, RESTRICT_TOOL_IDENTITY]
+  GRANT_ACTS_AS:            [DELEGATION_GRANT, Grant, Principal, scoped_delegation, REVOKE_GRANT]
+  CAN_MINT_AS:              [DELEGATION_GRANT, Principal, Principal, renewable_grant, RESTRICT_ISSUANCE]
+  CAN_INVOKE_AGENT:         [DIRECT_EXECUTION, Principal, Agent, callable_task, REVOKE_GRANT]

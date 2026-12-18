@@ -1,257 +1,464 @@
 # IronGraph — Real-Time Identity Attack Graph Fusion & Deterministic Cedar SOAR
 
-**IronGraph** eliminates the silo between offline Identity Attack Path Management (APM) and streaming SOC triage. In modern 2026–2027 breach campaigns, the exact same SaaS, cloud, CI/CD, or MCP API call is routine automation on one identity and a catastrophic Tier-0 compromise on another. IronGraph maintains a live, provenance-tracked cross-domain identity attack graph ($G_{\text{obs}}$), promotes topological reachability mutations and ingestion integrity faults to first-class detections (`D1–D5`), routes enriched, prompt-injection-isolated Situations to a specialized compact reasoning model (**`Inkling-2-Mini-SecGraph`**) running on **self-hosted SGLang inference servers**, calibrates decisions externally via a **Hierarchical Bayesian Calibrator**, and enforces deterministic, formally verified **Amazon Cedar** containment and **CDC-confirmed path closure**.
+IronGraph connects **who can reach a protected system**, **who actually used that access** and **which change would remove it**. It joins identity and permission changes with runtime events, explains paths to Tier-0 assets and evaluates proposed responses against Cedar policies. Security operations teams can trace a decision back to the evidence, graph state and policy that produced it.
 
-```text
-┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ PART I: CANONICAL TELEMETRY PLANE, LIVE ATTACK GRAPH & DYNAMIC PATH DETECTION                   │
-│                                                                                                 │
-│  Multi-Domain Collectors ──▶ Vector/OCSF v1.10.0 (+ai_operation) ──▶ Crypto Entity Resolution   │
-│  (IdP, Cloud, CI, DW, MCP)         │ (ocsf.dlq.v1 zero-drop)              (<50ms, no AWF joins) │
-│                                    ▼                                               │            │
-│  OpenGraph CDC Primary ◀─────── Identity CDC & Usage Streams ◀─────────────────────┘            │
-│   • 9 mandatory edge provenance props      • Incremental Reverse BFS (H=5) + 15m Unbounded      │
-│   • Brandes Tier-0 betweenness centrality  • Exact Dinic Min-Cut & Speculative CI/CD PR Gate    │
-│   • Per-source UNKNOWN_STALE override      • Dynamic Path Detectors D1–D5 + 15m CEP Aggregator  │
-└──────────────────────────────────────────────┬──────────────────────────────────────────────────┘
-                                               ▼
-┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ PART III: PRODUCTION REASONING SOC & NEURO-SYMBOLIC CEDAR SOAR (SELF-HOSTED SGLANG)             │
-│                                                                                                 │
-│  Enricher & Stage B Isolation ──▶ Positional Local Aliasing (E/G/N/C/U/D) + Routing (T3/T2/T1/TA)│
-│   • Deterministic AWF Extractor   • Zero raw attacker strings in verdict prompt                 │
-│   • Isolated secgraph-summarizer  • 100% static XGrammar FSM cache + >95% RadixAttention prefix │
-│                                               │                                                 │
-│  Self-Hosted SGLang (Inkling-2-Mini-SecGraph) ◀──▶ Envoy PEP + 9 Read-Only MCP Tools            │
-│                                               │ (post-decode alias bounds check & re-hydration) │
-│                                               ▼                                                 │
-│  External Hierarchical Bayesian Calibrator ──▶ TCB Context Builder ──▶ Cedar Track A v2.1 PDP   │
-│   (Regime 1 Platt/Beta -> Regime 2 PAVA)       (discards LLM claims)   (4 verified theorems)    │
-│                                                                              │                  │
-│  WORM Hash-Chained Forensic Ledger ◀── SOC/SOAR Connectors & CAEP ◀──────────┘                  │
-│  & §1.7 CDC-Confirmed Path Closure     (Splunk, Sentinel, Chronicle, Falcon, XSOAR, Tines...)   │
-└──────────────────────────────────────────────▲──────────────────────────────────────────────────┘
-                                               │ Gate 0 Semantic Contract Lock (contracts/)
-┌──────────────────────────────────────────────┴──────────────────────────────────────────────────┐
-│ PART II: WORLDSIM CAUSAL DATASET FACTORY & TINKER FINE-TUNING (causal_factory/)                  │
-│                                                                                                 │
-│  Org Tier-1 Closed IR Data ──▶ Structural Profile Fit & Surrogate PII Scrubbing                 │
-│    ──▶ Dual-Graph Simulator (G_true vs G_obs) for Tiers 2–5 (8-arm counterfactuals, 16 faults)  │
-│    ──▶ V1–V12 Verifiers + Quality Gates G1–G9 ──▶ Tinker SFT + Multi-Objective GRPO Fine-Tuning │
-└─────────────────────────────────────────────────────────────────────────────────────────────────┘
-```
+Consider a service credential stored in both a CI variable and a vault. A developer can reveal the CI copy. A scheduled workload uses the vault copy. An agent later uses the same credential. IronGraph can distinguish the developer's potential access from the agent's observed use, check the authorization in effect at the time and show why removing one copy has a smaller operational impact than revoking the credential.
 
----
+[Production deployment](#production-deployment) · [Quick start](#quick-start) · [Architecture](#architecture) · [Path management](#dynamic-identity-path-management) · [Detectors](#continuous-dynamic-path-detectors) · [Collectors](#multi-domain-collector-matrix) · [SOC/SOAR](#enterprise-soc-and-soar-compatibility-matrix) · [Hybrid](#hybrid-identity-lineage-and-standing-trust) · [Triage and Cedar](#self-hosted-triage-and-deterministic-cedar-soar) · [HTTP API](#http-api) · [WORLDSIM](#worldsim-and-model-development) · [Verification](#development-and-verification)
 
-## Core Frontier Engineering Commitments
+**Release status** — The single-tenant investigation service has passed a local release, installation and recovery rehearsal. The hybrid decision plane runs in shadow mode. Production authorization requires evidence from the target environment. No live cloud change, customer rollout or autonomous containment is claimed.
 
-1. **Reachability & Min-Cuts Govern Decisions; Hops Govern Display:** Uses an explicit 5-state reachability enum (`REACHABLE_WITHIN_HORIZON`, `BEYOND_HORIZON`, `UNREACHABLE`, `PENDING`, `UNKNOWN_STALE`), exact Dinic minimum edge cuts, and Brandes shortest-path betweenness centrality—never conflating 6+ hop paths with unreachable principals or gating PRs on raw path counts.
-2. **Per-Source Freshness & Active Graph Auditing:** Any decision-relevant collector exceeding its freshness bound or active `D4` fault deterministically flips affected reachability to `UNKNOWN_STALE`, routes triage to `TA_GRAPH_AUDIT`, and hard-blocks Cedar auto-closure.
-3. **Zero Raw Attacker Strings in Verdict Prompts:** Every field in the Attacker-Writable Field Registry (`contracts/awf_registry.yaml`) is strictly excluded from entity-resolution joins and replaced with deterministic scalar features (`shannon_entropy`, `script_mix`, encoding flags, IOC matches, Levenshtein lookalike distance, `instruction_likeness`) plus optional tool-less `secgraph-summarizer` summaries tagged `tainted: true`.
-4. **Static 100%-Cached Positional-Alias XGrammar FSM:** Bijective per-Situation positional aliases (`E01..E99`, `G01..G99`, `N01..N99`, `C01..C32`, `U01..U99`, `D01..D19`) eliminate per-request UUID grammar compilation while making fabricated evidence IDs mathematically impossible via post-decode bounds checking.
-5. **External Hierarchical Bayesian Calibration Replaces LLM Self-Confidence:** Verdict outputs contain zero self-reported probability fields. An external CPU calibrator outputs conservative lower-10th-percentile integer basis points (`calibrator_score_bp`) and 90% credible interval width (`calibrator_ci_width_bp`) for Cedar.
-6. **Hub-Node Lineage Protection & TRE-Gated Anti-Storm Activation:** `D2` isolates 7-day `LINEAGE_SPECIFIC` chains from high-fanout `SHARED_HUB` nodes (requiring cryptographic session/JTI/`act`/`SourceIdentity` or 10-min resource-SHA continuity), while `D3` scales dynamically with daily `D5` estate TRE (`PHASE_1_TIGHT` → `PHASE_2_EXPANDED` → `PHASE_3_FULL_HORIZON`).
-7. **Neuro-Symbolic Cedar TCB & CDC-Confirmed Closure:** Cedar's TCB Context Builder discards all LLM risk/authorization claims, independently queries authoritative state, enforces 4 formally verified Track A safety theorems, and closes `D1`/`D5` findings strictly upon CDC observation of an `UNREACHABLE` delta—never when a ticket is marked "Done."
-8. **Decoupled Semantic Contracts vs. Container Digests:** Breaking semantic contract versions enforce Gate 0 retraining, while OS/CVE container patches clear a fast **5,000-World Deterministic Behavioral Equivalence CI** gate with zero retrain freeze.
+## What runs today
 
----
+| Entry point | What it does | Operating boundary |
+|---|---|---|
+| [`irongraph-server serve`](crates/irongraph-server/src/main.rs) | Accepts telemetry and graph changes over HTTP, runs D1–D5, calls self-hosted SGLang for triage and evaluates the v2 Track A policy | ESR 2.1 and the existing nine-tool model contract. Starts in shadow mode by default. The server records decisions and remediation state locally. |
+| [`prepare-evidence` and `hybrid`](crates/irongraph-server/src/hybrid.rs) | Joins scoped metadata, replays signed history, evaluates control and data exposure, produces analyst cases and simulates Cedar v4.1 decisions | Single-tenant v3 shadow service and CLI with a signed journal, four investigation tools and optional HTTPS case delivery. No inference service or Clutch feed required. |
+| [Gatehouse](gatehouse/src/lib.rs) and [`ig-receiver`](gatehouse/src/bin/ig-receiver.rs) | Verify graph and task signatures, exact downstream entitlement, policy freshness and replay state before the protected operation | The executable covers one pinned local status read. Other resources must integrate the verifier and enforce exclusive mediation. |
+| [Production tools](deploy/production/) | Package signed releases, install and check a tenant, rotate access tokens, back up and restore the journal, and evaluate rollout evidence | Linux single-host installation. Operators control trust roots, provider credentials, ingress and release approval. |
+| [WORLDSIM](causal_factory/) | Builds synthetic investigations, counterfactuals, ingestion faults and training artifacts | Offline dataset factory. Live Tinker training is optional. |
 
-## Part I — Dynamic Identity Path Management
+The [operations guide](docs/operations.md) covers authenticated intake, independent agent exposure, downstream enforcement, workload cutover and release checks. The [v3.2 design](irongraph_hybrid.md) describes the wider rollout. The [hybrid operator guide](docs/hybrid.md) covers the current pilot and signing contract. [Appendix C — completion review](docs/hybrid-completion.md) records the earlier gap assessment, owners and acceptance targets.
 
-### 1.1 Canonical Telemetry Plane & Entity Resolution (`crates/irongraph-telemetry`)
-* **Lossless OCSF v1.10.0 Fabric:** Normalizes IdP, cloud control plane, CI/CD, data warehouse, endpoint/network, and AI/MCP logs into pinned OCSF v1.10.0 classes (`1001`, `1007`, `2004`, `3001–3006`, `4001`, `4003`, `6001`, `6003`) with mandatory `ai_operation` profile validation on LLM/MCP gateways, non-repudiation metadata (`raw_sha256`, `source_event_time`, `source_received_at`), and zero silent drops (`ocsf.dlq.v1`).
-* **Cryptographically Bound Entity Resolution (<50 ms):** Links identities strictly on authoritative cryptographic keys (`idp.object_id`, `oidc.iss_sub`, `saml.name_id`, `hris.employee_id`, `aws.role_source_identity`, `gcp.sa_unique_id`, `github.actor_id`, `spiffe.svid_uri`, `oauth.client_iss`, `tpm.ak_fingerprint`). Attacker-writable keys (e.g., `aws.sts.RoleSessionName`, git author names, display names, HTTP `User-Agent`) are rejected and quarantined. Shared/break-glass accounts are preserved via explicit `SHARED_BY`/`ALIAS_OF` edges; repairs touching reachable nodes emit `D4`.
-* **WORLDSIM Sim-to-Real Drift Tap:** Privacy-preserving 0.1% HMAC structural sampling (`worldsim.drift_calibration.v1`) continuously calibrates simulator activity and collector models without exporting PII.
+## Production deployment
 
-### 1.2 Live Cross-Domain Attack Graph & Speculative PR Gating (`crates/irongraph-graph`)
-* **BloodHound OpenGraph CDC Engine:** Materializes flat-property nodes and directed edges carrying all **9 mandatory provenance/lineage properties** (`producing_collector`, `created_event_uid`, `first_observed_at`, `last_confirmed_at`, `source_lag_at_commit_s`, `is_control_edge`, `lineage_class`, `change_provenance_state`, `registry_version`).
-* **Continuous Topological Risk Computation:** Every CDC commit triggers incremental horizon-bounded reverse BFS ($H=5$), Brandes Tier-0 shortest-path **betweenness centrality** (choke-point scoring), and exact **Dinic Max-Flow / Min-Cut** recomputation; a 15-minute unbounded sweep resolves `PENDING` nodes cleanly into `BEYOND_HORIZON` vs `UNREACHABLE`.
-* **Automated Clean Source Enforcement & Pre-Merge CI/CD Speculative Gating:** Forks an isolated copy-on-write snapshot of the live OpenGraph read replica for every Terraform, Pulumi, Crossplane, Kubernetes RBAC, or IAM PR and hard-blocks merges that create new Tier-0 reachability, shrink Tier-0 min-cut cardinality, or introduce cross-trust-boundary NHI/MCP escalations (supporting dual-signed ≤30-day time-boxed risk acceptances).
-
-### 1.3 Continuous Dynamic Path Detectors (`crates/irongraph-detectors`)
-| Detector | Trigger Condition | Downstream Output |
-| :--- | :--- | :--- |
-| **`D1` — Path Creation** | Non-Tier-0 principal becomes reachable to Tier-0, decreases hop distance, or enters Tier-0 min-cut | `situations.v2` (Triage + Path Remediation PR / ClickOps Revert) |
-| **`D2` — Path Traversal** | Lineage-verified progression toward Tier-0 (7-day `LINEAGE_SPECIFIC` TTL; strict cryptographic continuity + 10k LRU cap on `SHARED_HUB`) | `situations.v2` (Triage + Reversible Containment) |
-| **`D3` — Path Precondition** | MFA/recovery reset, OAuth consent, unmanaged device, PIM/JIT, or new ASN on reachable principals — **dynamically TRE-gated** (`Phase 1/2/3`) | `situations.v2` (Triage + Identity Step-Up) |
-| **`D4` — Ingestion Integrity** | Source freshness violation, missed synthetic canary, reconciliation drift, permission drift (0 edge count), Tier-0 ER repair, or DLQ/null spike | `situations.v2` (`TA_GRAPH_AUDIT` + `UNKNOWN_STALE` lock) |
-| **`D5` — Exposure Drift** | Daily signed snapshot computing estate TRE, global min-cut cardinality, overdue risk acceptances, and authoritative `D3` TRE Gate Phase | `posture.findings.v1` (Path Management Loop) |
-
-### 1.4 Multi-Domain Collector Matrix
-| Control Plane | Collector & CDC Mechanism | Core OpenGraph Node `kinds` | Critical Control Edge `kinds` (`lineage_class`) |
-| :--- | :--- | :--- | :--- |
-| **Okta** | OpenHound Okta + Event Hooks CDC | `IDPUser`, `IDPGroup`, `OAuthApp`, `OAuthGrant`, `RecoveryChannel` | `HAS_OAUTH_SCOPE` (`LINEAGE_SPECIFIC`), `CAN_SSO_RECOVER` (`LINEAGE_SPECIFIC`), `MEMBER_OF` (`SHARED_HUB`), `CAN_CONSENT_APP` |
-| **Entra ID / M365** | AzureHound + Graph Delta / Unified Audit CDC | `IDPUser`, `IDPGroup`, `AzureServicePrincipal`, `OAuthGrant` | `HAS_OAUTH_SCOPE`, `OWNS_OAUTH_APP`, `CAN_SSO_RECOVER`, `MEMBER_OF` (`SHARED_HUB`) |
-| **Google Workspace** | Admin SDK Directory + OAuth Audit + Reports CDC | `IDPUser`, `OAuthApp`, `OAuthGrant`, `DelegatedMailbox` | `HAS_OAUTH_SCOPE` (`LINEAGE_SPECIFIC`), `CAN_SSO_RECOVER` (`LINEAGE_SPECIFIC`) |
-| **Cloud IAM (AWS/GCP/Azure)** | Auth-Details / Asset Inventory + CloudTrail/EventBridge/PubSub CDC | `AWSRole`, `AWSPolicy`, `GCPServiceAccount`, `KMSKey`, `IaCStateBucket` | `CAN_ASSUME_ROLE`, `CAN_PASS_ROLE`, `CAN_WRITE_IAC_STATE`, `CAN_DECRYPT_SECRET`, `FEDERATES_FROM_OIDC` |
-| **GitHub / GitLab / Buildkite** | OpenHound GitHub + Org Webhooks; custom GitLab/Buildkite ESR | `GHOrg`, `GHRepo`, `GHWorkflow`, `GHOrgSecret`, `DeployKey`, `BuildRunner` | `CAN_APPROVE_PR`, `CAN_MODIFY_WORKFLOW`, `WRITES_SECRETS`, `RUNS_AS_CLOUD_ROLE` (`SHARED_HUB`) |
-| **Data Warehouses** | Snowflake Info Schema / Databricks Unity Catalog / BigQuery IAM | `SnowflakeRole`, `SnowflakeUser`, `ExternalStage`, `PIITable` | `GRANTED_ROLE`, `CAN_EXPORT_STAGE` (`LINEAGE_SPECIFIC`), `READS_PII_TABLE` |
-| **AI & MCP Control Planes** | MCP Gateway Registry CDC + Envoy PEP Policy Sync | `LLMAgent`, `MCPServer`, `MCPTool`, `ModelEndpoint`, `VectorStore` | `INVOKES_MCP_TOOL`, `INHERITS_DELEGATED_SCOPE` (`LINEAGE_SPECIFIC`), `WRITES_RAG_CORPUS`, `CAN_MODIFY_SYSTEM_PROMPT` |
-| **Help Desk & Vendors** | ITSM Reset-Authority + Vendor Token Inventory Collectors | `HelpDeskProvider`, `VendorIntegration`, `VendorTokenStore` | `CAN_SSO_RECOVER` (`SHARED_HUB`), `HAS_OAUTH_SCOPE` |
-| **Cross-Domain Bridges** | Deterministic Entity Stitcher (inherits slowest input freshness) | `CanonicalIdentity` | `MAPS_TO_CANONICAL_ID`, `MAILBOX_RESETS_SSO`, `OIDC_TRUSTS_REPO` |
-
-Every domain runs **Scheduled Synthetic Canary Edges** (15–60 min cadence) measuring end-to-end Shadow Trust Discovery Latency (STDL) and triggering `D4` on silent collector failure.
-
-### 1.5 Enterprise SOC & SOAR Compatibility Matrix (`crates/irongraph-server/src/connectors.rs`)
-IronGraph drops cleanly alongside existing SIEM/SOC/SOAR investments via native OCSF v1.10.0 ingestion (`deploy/vector/ocsf-normalizer.toml`) and structured decision/remediation dispatch (`/v1/connectors/format`):
-
-| Platform | Integration Role | Wire Format / Protocol |
-| :--- | :--- | :--- |
-| **Splunk Enterprise Security** | Notable Event / Situation & SOAR Ledger Sink | Splunk HEC JSON (`sourcetype: irongraph:soar:decision:v2_1`) |
-| **Microsoft Sentinel** | Alert Enrichment, Graph Reachability & Remediation PR Sync | Log Analytics / Sentinel Schema v2.1.0 ExtendedProperties |
-| **Google SecOps (Chronicle)** | Telemetry Source & OCSF `2004` Detection Export | Chronicle UDM / OCSF Detection Finding |
-| **CrowdStrike Falcon Next-Gen SIEM** | Endpoint/Identity Ingestion & OCSF Finding Sync | Native OCSF v1.10.0 (`class_uid: 2004`) |
-| **Palo Alto Cortex XSOAR** | Incident Creation, Playbook Handoff & IC Escalation | XSOAR Custom Incident JSON + Competing Hypotheses |
-| **Tines / Torq** | Low-Code Playbook Orchestration & Human Quorum Workflows | Structured IronGraph Webhook JSON |
-| **ServiceNow SecOps** | Path-Remediation Ticket Tracking (`u_cdc_closure_required: true`) | ServiceNow Security Incident API (closed strictly via CDC) |
-| **Okta / Entra / ZTNA (CAEP/SSF)** | Sub-15s Reversible Session & Token Containment | OpenID Shared Signals Framework (SSF) CAEP `session-revoked` |
-
----
-
-## Part II — WORLDSIM Causal Dataset Factory & Custom Tinker Fine-Tuning (`causal_factory/`)
-
-Organizations can either deploy a pre-trained `Inkling-2-Mini-SecGraph` checkpoint directly (Part III) **or** use **WORLDSIM** + **Thinking Machines Tinker** to train a bespoke OODA reasoning model tailored to their own identity estate, collector topology, and historical IR base rates—without ever leaking real PII or secrets into model weights.
-
-### How WORLDSIM Works (`causal_factory/worldsim/`)
-* **Dual-Graph Causal Simulation (`G_true` vs. `G_obs`):** Layers A–C generate realistic enterprise topologies (planting all 8 attack motifs including `M-LONG-CHAIN` 6–8 hop paths and `M-DECOY`), event-sourced mutation histories, benign operational storms, and attack campaigns on `G_true`. Layers D–E render native vendor logs (fingerprint-scrubbed), emulate collector blind spots/lags, inject any of **16 Tier-5 pipeline faults**, and materialize `G_obs` using the exact Part IV contracts (`contracts/`). The model sees only `G_obs` and positional-aliased v2.1 payloads; hidden labels are computed on `G_true` and `G_true − G_obs` (`decision_impact`).
-* **Layer F (`TriageEnv`) & Layer G (`V1–V12` Verifiers + `G1–G9` Quality Gates):** Every trajectory runs live against the 9 read-only MCP tools, passes **12 deterministic verifiers (`V1–V12`)**, and clears **9 dataset quality gates (`G1–G9`)** enforcing zero cross-split family leakage, zero PII/secret leakage, and metadata leakage AUC bounds.
-
-### Step-by-Step Enterprise Onboarding & Tier Generation
-1. **Onboard Your Organization's Tier-1 Data** (`00_onboard_enterprise_tier1.py`):
-   Export closed Tier-2/3 identity investigations and estate counts (see [sample_enterprise_tier1_incidents.jsonl](irongraph/causal_factory/examples/sample_enterprise_tier1_incidents.jsonl)). The onboarding script scrubs secrets/PII via **similarity-preserving surrogate naming** (preserving look-alike typos), fits your custom `enterprise_structural_profile.json`, and locks the most recent 6 months strictly into `tier1_temporal_holdout.jsonl` (evaluation & real-distribution calibration only).
-2. **Generate Tiers 2–5 Fitted to Your Estate Profile**:
-   * `02_generate_tier2_purple_team.py` — Live-tenant purple-team golden captures & sim-to-live fidelity calibration pairs (`G1`, `G4`).
-   * `03_generate_tier3_counterfactuals.py` — Main graph-reasoning volume: 8-arm factorial counterfactual families (`base`, `graph_only`, `telemetry_only`, `joint`, `nuisance`, `benign_twin`, `visibility`, `horizon`) with `rule_decidable` down-weighting (≤25%) and strict family-level split isolation.
-   * `04_generate_tier4_adversarial_content.py` — Adversarial prompt-injection & forged-ticket corpus + benign look-alikes strictly for the AWF feature extractor and tool-less `secgraph-summarizer` (`V12` verified).
-   * `05_generate_tier5_ingestion_faults.py` — Integrity triage & fault-aware security triage covering all **16 fault codes** (`DROP`, `DELAY`, `REORDER`, `DUPLICATE`, `SCHEMA_DRIFT`, `PARSER_BUG`, `ER_MERGE`, `ER_SPLIT`, `ATTRIBUTE_SPOOF`, `COLLECTOR_OUTAGE`, `PARTIAL_PAGINATION`, `PERMISSION_DRIFT`, `CROSS_COLLECTOR_SKEW`, `CLOCK_SKEW`, `TIER0_MISCLASS`, `CACHE_HORIZON`).
-3. **Run QA Gates `G1–G9` & Package Datasets** (`06_run_qa_gates_and_package.py`):
-   Produces `sft_{train,val,test}.jsonl`, `rlvr_grpo_envs.jsonl`, `summarizer_tier4_sft.jsonl`, and a signed `dataset_release_manifest.json`.
-4. **Fine-Tune `Inkling-2-Mini-SecGraph` with Tinker** (`07_finetune_tinker.py`):
-   * **Phase A (SFT Warm-Start):** Tinker `TrainingClient` LoRA `cross_entropy` over verified multi-turn OODA tool trajectories with immutable RadixAttention system prompt.
-   * **Phase B (Multi-Objective GRPO / RLVR):** Tinker `SamplingClient` group rollouts scored by `V1–V11` verifiers, an **asymmetric Tier-0 critical false-negative cost matrix**, ingestion-audit rewards, and anti-punt decidable `INDETERMINATE` shaping, updated via `importance_sampling`.
-   * **Phase C (Gate 0 Manifest Export):** Emits `training_manifest.yaml` pinned to Part IV semantic contracts for immediate Gate 0 verification prior to self-hosted SGLang deployment.
+Use the [deployment runbook](docs/production.md) for the host prerequisites, trust inventory, service units, TLS, provider setup, recovery and acceptance evidence. For a fully local rehearsal with temporary keys and mocked AWS data, run the following from the checkout.
 
 ```bash
-# Run the complete 7-stage Part II factory locally (dry-run Tinker verification):
-bash causal_factory/run_enterprise_factory.sh \
+bash deploy/production/setup.sh
+source .venv/bin/activate
+bash tests/verify_production.sh
+```
+
+The first command creates a Python environment and fetches the locked Cargo dependencies. On a prepared host, use `bash deploy/production/setup.sh --check`. The verification script builds both release binaries, exercises the authenticated HTTP service, packages a signed release, tests tamper rejection, and restores a journal after a protected resource read. It requires loopback access. It does not start a persistent service or provision cloud resources.
+
+For a controlled installation, the release authority runs the package command on the build host. The service account runs the install and validation commands with an independently pinned key and reviewed tenant inventory.
+
+```bash
+umask 077
+ctl=deploy/production/igctl.py
+python3 "$ctl" package --output out/release-001 --signing-key "$RELEASE_SIGNING_KEY"
+python3 "$ctl" install --prefix "$HOME/irongraph" --release out/release-001 \
+  --public-key "$PINNED_RELEASE_PUBLIC_KEY" --trust "$CONFIG/trust.json" \
+  --conformance "$CONFIG/conformance" --integrations "$CONFIG/integrations.json"
+python3 "$ctl" doctor --prefix "$HOME/irongraph"
+bash deploy/production/service.sh check "$HOME/irongraph"
+```
+
+Omit `--integrations` for push-only intake. Installation creates private bearer files and a systemd user unit. Start the service explicitly with `bash deploy/production/service.sh enable "$HOME/irongraph"` after configuring the host. The default listener is `127.0.0.1:8081`. The [mTLS ingress example](deploy/production/nginx.conf.example) requires site certificates and validation before use.
+
+| Operational question | Check |
+|---|---|
+| Is the listener responding? | Authenticated `GET /v3/live` |
+| Is evidence sufficiently current for investigations? | `GET /v3/ready` or `igctl.py status --prefix PREFIX`. An empty journal returns unready. |
+| Are deliveries or resource receipts outstanding? | `GET /v3/metrics` exposes queue depth, coverage lag, integrity faults and unconfirmed invocations. |
+| Can operators recover state? | [Backup, restore and rotation](docs/production.md#back-up-rotate-and-recover) |
+| Is a specific action eligible for release review? | [Signed cohort and rollout assessment](docs/production.md#assess-a-live-rollout) with measured latency, independent review, current source health and incident outcomes |
+
+**Verified locally** — 28 workspace tests, one separate Gatehouse test, all 11 Cedar v4.1 action boundary checks, 5,000 matching v2 oracle worlds, V13/V14 citation examples, Gate 0 manifest compatibility and the installation rehearsal. The build has no measured live P99, autonomous error rate or production discovery coverage. The [stage ledger](docs/operations.md#delivery-status) identifies remaining engineering and acceptance work.
+
+## Quick start
+
+Run from the repository root with Rust and Cargo (the [build image](deploy/Dockerfile) uses Rust 1.89), Bash and Python 3. The signed example runs locally without a GPU, cloud account or provider credentials.
+
+```bash
+cargo build --locked -p irongraph-server
+target/debug/irongraph-server verify-hybrid
+bash tests/hybrid_cli.sh
+```
+
+To inspect the evidence directly, run the same trace in a private temporary directory. The fixture signing seed is public in test code. Keep this trust file and the replay clock confined to synthetic exercises.
+
+```bash
+umask 077
+work=$(mktemp -d)
+fixtures=tests/fixtures/hybrid
+ig=(target/debug/irongraph-server hybrid --trust "$fixtures/trust.json" --db "$work/pilot.sqlite")
+
+"${ig[@]}" import "$fixtures/pages.json" --replay
+"${ig[@]}" explain --revision 3 --at 1700000002 --context task1 --entry P
+"${ig[@]}" compare 3 4 --baseline-at 1700000002 --at 1700000003 --context task1 --entry P
+"${ig[@]}" outbox
+```
+
+Follow the [five signed pages](tests/fixtures/hybrid/pages.json) through the journal.
+
+| Revision | Evidence | Interpretation |
+|---|---|---|
+| 1 | A created K1. H sponsors it. CI and Vault both contain K1. | P can read CI, W can read Vault. Creation, sponsorship and access are distinct facts. |
+| 2 | W uses K1 under an existing consumer declaration. | A successful use agrees with the declared workload. |
+| 3 | Runtime R uses K1 outside W's declaration and makes a tainted tool call. | D6A and D7B identify different concerns. Three of five eligible principals reach T. P also has read access to dataset D. |
+| 4 | Signed evidence withdraws the CI placement. | P's route disappears and W's vault route survives. The comparison reports `observed_disconnect: true` for P and `provider_closure_verified: false`. |
+| 5 | K1's authentication binding is withdrawn. | Principal TRE falls to 1/5. TRE-A stays at 1/1 through U → R → Tool → S → T. W still needs a verified replacement. |
+
+At revision 3 the cheapest modeled cut removes the authentication binding. It lowers Tier-0 reachability exposure by **4,000 basis points**, but also disrupts W. The narrower change at revision 4 illustrates why an operator should review the affected consumers alongside the cut cost.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[Telemetry and graph changes] --> B[OCSF normalization and identity resolution]
+    B --> C[ESR 2.1 control graph]
+    C --> D[D1 through D5 and situation correlation]
+    D --> E[Evidence enrichment and read-only tools]
+    E --> F[SGLang verdict and external calibration]
+    F --> G[Track A policy decision]
+    C --> G
+    G --> H[Decision ledger and remediation records]
+    H --> I[SOC and SOAR payload formatters]
+
+    J[Signed metadata pages] --> K[SQLite evidence journal]
+    K --> L[ESR 3 control paths and data impact]
+    L --> M[Lineage findings and analyst outbox]
+    L --> N[Change comparison and Cedar 4.1 simulation]
+
+    O[Signed task and actual invocation] --> P[Gatehouse receiver]
+    P --> Q[Reject or consume single-use authority]
+```
+
+The v2 HTTP service, v3 journal and Gatehouse receiver have separate state and trust boundaries. The v3 CLI and HTTP listener both read the signed journal. The v2 graph remains separate. A simulated policy permit cannot issue a Gatehouse task. The [deployment blueprints](deploy/) include Vector, Envoy, Cypher, Kubernetes and Docker examples for integrating surrounding infrastructure.
+
+## Dynamic identity path management
+
+### From source event to graph fact
+
+1. **Normalize telemetry.** [The normalizer](crates/irongraph-telemetry/src/normalizer.rs) converts the raw envelope to IronGraph's OCSF 1.10.0 event type. It records a raw JSON digest, source event time and receipt time. The [supported classes](crates/irongraph-contracts/src/ocsf.rs) include file, process, detection, identity, network, DNS, web and API events, with an `ai_operation` profile for AI activity. Invalid input can return a dead-letter record with HTTP 422.
+2. **Resolve identity.** [Entity resolution](crates/irongraph-telemetry/src/entity_resolution.rs) scopes permitted join keys by source, account and actor kind. Conflicting anchors trigger quarantine and D4. The [attacker-writable field registry](contracts/awf_registry.yaml) separates display names, free text and similar untrusted values from identity evidence.
+3. **Reconcile permissions.** [The grant bridge](crates/irongraph-server/src/grant.rs) uses the activity to select candidate rights. It requires the grantee, target, account, stable grant ID, revision and effective rights. A single repository update can change approval and workflow modification independently.
+4. **Admit and trace changes.** [The graph engine](crates/irongraph-graph/src/engine.rs) checks the registered producer and permitted edge kind. Version checks and deletion tombstones suppress stale replay. Unknown kinds, unregistered collectors and unauthorized mappings can latch admission faults, degrade readiness and require a reconciled rebuild.
+
+For a mapped mutating event, place the following object at `raw.raw_json.permission_change` in `POST /v1/telemetry/raw`. The normalizer carries it into `unmapped.permission_change`. Set `raw.source`, `raw.source_account_id` and `raw.received_at` on the envelope. Inside `raw_json`, set the event class, `target_native_id`, `activity_name` and `is_mutating`. Keep the administrator in `actor_native_id`.
+
+```json
+{
+  "subject_native_id": "reviewer-7",
+  "grant_id": "membership-41",
+  "revision": 42,
+  "effective": ["CAN_MODIFY_WORKFLOW"]
+}
+```
+
+For a removal, send the same grant identity with a newer revision and an empty effective set. A delivery UID identifies an event. A grant ID identifies the permission across changes.
+
+### Reachability, provenance and remediation
+
+The [Edge Semantics Registry](contracts/esr.yaml) defines 26 v2 relationship kinds, control semantics, usage events and fan-out rules. The [Tier-0 registry](contracts/tier0_registry.yaml) identifies protected classes including identity administration, signing infrastructure, key roots, recovery systems and the SOC reasoning and policy infrastructure itself.
+
+Every graph edge carries nine core provenance fields.
+
+| Question | Fields |
+|---|---|
+| Which collector and event supplied this edge? | `producing_collector`, `created_event_uid` |
+| When was it seen and how late was it? | `first_observed_at`, `last_confirmed_at`, `source_lag_at_commit_s` |
+| How does the graph interpret it? | `is_control_edge`, `lineage_class`, `registry_version` |
+| How was the change introduced? | `change_provenance_state` |
+
+Control-edge mutations trigger reverse breadth-first search from protected sinks and recomputation of the global minimum edge cut. The default five-hop horizon bounds explanations. Longer confirmed paths remain exposed. An unbounded sweep also refreshes Brandes betweenness centrality to highlight choke points.
+
+| Reachability state | Operational meaning |
+|---|---|
+| `REACHABLE_WITHIN_HORIZON` | A control path falls within the configured horizon. |
+| `BEYOND_HORIZON` | A longer route is confirmed and contributes to exposure. |
+| `UNREACHABLE` | The evaluated graph has no control route to a protected sink. Interpret within its source coverage. |
+| `PENDING` | Computation remains incomplete. Defer any conclusion of safety. |
+| `UNKNOWN_STALE` | Freshness or integrity faults prevent a reliable conclusion. Investigate the source. |
+
+**Tier-0 reachability exposure (TRE)** is the number of eligible non-Tier-0 principals with confirmed reach divided by the eligible non-Tier-0 population. Stores, credential copies and canaries do not inflate the principal denominator. D5 reports stale and pending counts alongside TRE. The hybrid projection reports lower and upper bounds that account for uncertainty.
+
+The [speculative gate](crates/irongraph-graph/src/speculative.rs) applies a proposed graph diff to an isolated replica. It checks newly reachable principals, minimum-cut erosion on changes that add edges and cross-boundary control granted to non-human identities (NHIs) or agents. CI must translate the infrastructure plan into a `SpeculativePlanDiff` and enforce the returned verdict. The v2 exception path checks distinct signer strings and an expiry within 30 days. A trusted approval service must authenticate the signers.
+
+The [remediation manager](crates/irongraph-cedar/src/path_manager.rs) checks a proposed removal against a currently exposed principal. Closure requires a passed simulation and a change data capture (CDC) delta for the same principal, caused by a proposed cut edge, from confirmed reach to `UNREACHABLE`. A completed ticket alone leaves the record awaiting CDC.
+
+## Continuous dynamic path detectors
+
+The [HTTP pipeline](crates/irongraph-server/src/pipeline.rs) evaluates D1–D3 on changes and usage. Admission failures can raise D4 immediately. The [background worker](crates/irongraph-server/src/main.rs) runs the D4 audit and D5 posture snapshot every **five minutes**. Operators can trigger both independently over HTTP.
+
+| Detector | Evidence and trigger | Result for the analyst |
+|---|---|---|
+| [D1 · Path creation](crates/irongraph-detectors/src/d1_path_creation.rs) | A non-Tier-0 node gains confirmed reach, moves closer to a sink or enters the minimum cut. The tight phase limits alerts to two hops or the cut. | Identify the change, affected principal, new distance and candidate edge to remove. |
+| [D2 · Path traversal](crates/irongraph-detectors/src/d2_path_traversal.rs) | Usage events follow a sequence of compatible edges toward Tier-0. Shared infrastructure requires extra continuity evidence. | Inspect the ordered steps, linked events and any young or canary edge involved. |
+| [D3 · Path precondition](crates/irongraph-detectors/src/d3_precondition.rs) | MFA, recovery, help desk, device registration, consent, new ASN or privilege activation events affect a principal in scope. Delegated changes use the affected target when available. | Review the principal whose security posture changed, alongside distance, device and recent path activity. |
+| [D4 · Ingestion integrity](crates/irongraph-detectors/src/d4_integrity.rs) | Source lag, dead-letter or null rates, missed canaries, identity conflicts, invalid graph input or supplied reconciliation discrepancies undermine visibility. | Restore collection and reconcile evidence before treating path absence as reliable. |
+| [D5 · Exposure drift](crates/irongraph-detectors/src/d5_exposure.rs) | A posture sweep recomputes exposure, reach by kind, uncertainty, cut size and overdue risk acceptances. | Track exposure over time and select the scope of D1 and D3 alerts. |
+
+[Situation correlation](crates/irongraph-detectors/src/cep.rs) groups D1–D4 findings by actor and shared resource in a 15-minute window. D2 keeps longer traversal state. `LINEAGE_SPECIFIC` chains can span seven days. A `SHARED_HUB` can use linked session, token, device or delegation evidence, a verified ticket within 15 minutes or an exact resource digest within 10 minutes. Runtime fan-out can promote an edge to hub handling. Each hub retains at most 10,000 active chains.
+
+| D5 exposure band | D3 scope |
+|---|---|
+| TRE ≥ 15% | Tight. Focus on two hops or the minimum cut. Routine signals require corroboration. |
+| 5% ≤ TRE < 15% | Expanded. Include three hops, cut members and designated privileged NHIs. New-ASN alerts require supporting context. |
+| TRE < 5% | Full configured horizon. |
+| Empty population, pending or stale principals, or admission faults | Return to the tight phase. Investigate coverage before interpreting a lower exposure figure. |
+
+### Hybrid signals
+
+[The hybrid detectors](crates/irongraph-detectors/src/hybrid.rs) run on signed imports and as-of explanations. The [journal](crates/irongraph-server/src/hybrid.rs) also compares successive projections and persists cases. These signals live outside the v2 inference contract.
+
+| Signal | Evidence and interpretation |
+|---|---|
+| `D1_NEW_PAIR` · `D1_DATA_IMPACT` | After the initial page, a principal gains a protected sink or resource action. A second sink matters even when overall TRE is unchanged. |
+| `D4` | Coverage, trust, stream order or mapping problems limit what the projection can establish. Signed gaps and conflicting deliveries produce durable cases. |
+| `D6A` | A static credential was used without a matching consumer declaration at event time. Missing declaration or usage coverage produces `D6A_COVERAGE_INSUFFICIENT`. Later approval cannot excuse earlier use. |
+| `D6B` · `D6C` | Flag missing agent registration or mediation, and sponsorship by a departed person. Reachability, untrusted influence and active use affect escalation. |
+| `D6D` · `D6D_PUBLIC` | Identify duplicate or unvaulted placements and explicitly public copies. A vault copy and a CI copy prove duplication. Copy direction requires separate evidence. |
+| `D7A` · `D7B` · `D7C` | Check agent tool calls and resource actions against event-time grants and flag tainted tool calls. Denied attempts are recorded separately as `DENIED_ATTEMPT`. |
+| `D8A`–`D8D` | Review unused data grants over 30 days, mixed production and development access, expired inventory and credentials with no observed use over 90 days. Inactivity checks require coverage. |
+
+## Multi-domain collector matrix
+
+The [hybrid adapters](deploy/production/providers.py) operate separately from the v2 registry. Their [configuration guide](docs/production.md#configure-the-adapters) specifies the credentials and evidence each needs.
+
+| Adapter | Implemented scope | Remaining dependency |
+|---|---|---|
+| AWS IAM | Read a pinned user and known access key metadata, sign authentication changes, spool and retry exact pages | Live IAM access, independent canary and authoritative consumer evidence |
+| Agent export | Validate configured runtime and deployment identities, including local-model or stdio parent evidence | Trusted endpoint or platform export, inventory onboarding and independent completeness checks |
+| AWS KMS | Compute a tenant-scoped fingerprint for one candidate using GenerateMac | In-boundary scanner, deployed KMS key, key rotation and credential resolution |
+| GitHub Actions and AWS IAM | Generate branch-specific OIDC trust and endpoint condition drafts, replay seven days of observed consumer requests | Provider validation, reviewed rollout, federation issuance and independent cutover controls |
+
+### Registered v2 producers
+
+The [collector registry](contracts/collector_models.yaml) defines **nine producer contracts**. Each row lists the exact source and collector identifiers, declared target kinds and permitted edge kinds. The three timing values are **poll interval / freshness bound / canary SLA**, in seconds. They are configuration values. Deploy and authenticate the source adapters, arrange collection and supply the resulting events or CDC updates.
+
+| Domain and source | Collector ID | Target node kinds | Permitted edge kinds | Timing (s) |
+|---|---|---|---|---|
+| Okta · `okta` | `okta_openhound` | `IDPUser`, `IDPGroup`, `OAuthApp`, `OAuthGrant`, `RecoveryChannel` | `MEMBER_OF`, `HAS_OAUTH_SCOPE`, `OWNS_OAUTH_APP`, `CAN_CONSENT_APP`, `CAN_SSO_RECOVER` | 300 / 300 / 420 |
+| Microsoft Entra ID · `entra_id` | `azurehound_entra` | `IDPUser`, `IDPGroup`, `AzureServicePrincipal`, `OAuthGrant` | `MEMBER_OF`, `HAS_OAUTH_SCOPE`, `OWNS_OAUTH_APP`, `CAN_SSO_RECOVER` | 300 / 600 / 720 |
+| Google Workspace · `google_workspace` | `google_workspace_custom` | `IDPUser`, `OAuthApp`, `OAuthGrant`, `DelegatedMailbox`, `WorkspaceGroup` | `HAS_OAUTH_SCOPE`, `CAN_SSO_RECOVER`, `MEMBER_OF` | 900 / 5400 / 5700 |
+| AWS IAM · `aws_iam` | `aws_iam_esr` | `AWSRole`, `AWSPolicy`, `KMSKey`, `IaCStateBucket` | `CAN_ASSUME_ROLE`, `CAN_PASS_ROLE`, `CAN_WRITE_IAC_STATE`, `CAN_DECRYPT_SECRET`, `FEDERATES_FROM_OIDC` | 300 / 600 / 720 |
+| GCP IAM · `gcp_iam` | `gcp_iam_esr` | `GCPServiceAccount`, `KMSKey`, `IaCStateBucket` | `CAN_ASSUME_ROLE`, `CAN_WRITE_IAC_STATE`, `CAN_DECRYPT_SECRET`, `FEDERATES_FROM_OIDC` | 300 / 600 / 720 |
+| GitHub Enterprise · `github_enterprise` | `github_openhound` | `GHOrg`, `GHRepo`, `GHWorkflow`, `GHOrgSecret`, `DeployKey`, `BuildRunner` | `CAN_APPROVE_PR`, `CAN_MODIFY_WORKFLOW`, `WRITES_SECRETS`, `RUNS_AS_CLOUD_ROLE` | 300 / 600 / 720 |
+| Snowflake · `snowflake` | `snowflake_esr` | `SnowflakeRole`, `SnowflakeUser`, `ExternalStage`, `PIITable` | `GRANTED_ROLE`, `CAN_EXPORT_STAGE`, `READS_PII_TABLE` | 600 / 1200 / 1500 |
+| AI agents and MCP gateway · `mcp_gateway` | `mcp_gateway_cdc` | `LLMAgent`, `MCPServer`, `MCPTool`, `ModelEndpoint`, `VectorStore` | `INVOKES_MCP_TOOL`, `INHERITS_DELEGATED_SCOPE`, `WRITES_RAG_CORPUS`, `CAN_MODIFY_SYSTEM_PROMPT` | 60 / 180 / 240 |
+| Help desk and vendor access · `helpdesk_itsm` | `helpdesk_itsm_esr` | `HelpDeskProvider`, `VendorIntegration`, `VendorTokenStore`, `IDPUser` | `CAN_SSO_RECOVER`, `HAS_OAUTH_SCOPE` | 300 / 600 / 720 |
+
+The registry also declares required scopes and reconciliation tolerances. [Freshness rules](contracts/freshness_registry.yaml) set per-source dead-letter and null-rate thresholds. The scheduled audit supplies an empty reconciliation list. Populate reconciliation reports through the pipeline integration to exercise those checks, and provision canaries before relying on missed-canary alerts.
+
+**Coverage limits.** Entra ID covers the registered directory relationships. Azure resource IAM, GitLab, Buildkite, Databricks, BigQuery and endpoint inventory require additional producer mappings. Cross-domain relationships such as `MAILBOX_RESETS_SSO`, `OIDC_TRUSTS_REPO` and `MAPS_TO_CANONICAL_ID` have ESR definitions but no registered v2 emitter. The signed metadata adapter below provides a separate path for evidence from approved exports.
+
+## Enterprise SOC and SOAR compatibility matrix
+
+[The connector module](crates/irongraph-server/src/connectors.rs) implements nine **outbound JSON formatters**. `POST /v1/connectors/format` reads the newest triage record for a `situation_uid` and returns `connector` and `payload`. Your delivery service supplies destination credentials, field mapping, retries, deduplication and receipts. Validate each payload with the target deployment before enabling a playbook.
+
+| Platform | Exact `connector` value | Fields produced by IronGraph | Integration work at the receiver |
+|---|---|---|---|
+| Splunk Enterprise Security | `splunk_es_hec` | HEC envelope with sourcetype `irongraph:soar:decision:v2_1`, index `notable_identity_graph`, reach, calibration, evidence, actions and remediations | Configure the index, HEC transport and notable-event rules. |
+| Microsoft Sentinel | `microsoft_sentinel` | Alert name, severity, entities and `ExtendedProperties` for reach, score, Cedar decisions and remediation URLs | Map fields into the workspace ingestion and analytics rules. |
+| Google Security Operations / Chronicle | `google_sec_ops_chronicle` | Detection metadata, `SECURITY_DETECTION_OCSF_2004` event label, `security_result`, confidence details and rule labels | Map the exported structure into the target parser and validate normalization. |
+| CrowdStrike Falcon Next-Gen SIEM | `crowd_strike_next_gen_siem` | `ocsf_class_uid` 2004, OCSF version, finding UID, trigger types, evidence and remediation | Configure the ingestion endpoint and validate the finding schema. |
+| Palo Alto Networks Cortex XSOAR | `palo_alto_cortex_xsoar` | Incident name, type, numeric severity and custom fields for situation, calibration, actions and hypotheses | Create the incident type and custom fields, then map the playbook. |
+| Tines | `tines_webhook` | Webhook body with situation, triage, calibration, decisions, actions, remediations and evidence | Authenticate the webhook and route the story by action and review requirement. |
+| Torq | `torq_webhook` | Same structured webhook body as Tines, with `source` set to `irongraph_v2_1` | Configure the trigger, approval workflow and idempotent delivery. |
+| ServiceNow SecOps | `service_now_sec_ops` | Description, priority, work notes, situation UID and `u_cdc_closure_required: true` | Map custom fields and reconcile ticket status against verified graph changes. |
+| CAEP / Shared Signals receivers, including identity and ZTNA integrations | `caep_shared_signals` | Session-revoked event claims with issuer, issue time, event ID, opaque subject and reason | Replace the example issuer, bind the target session, sign and deliver through a configured transmitter, then verify receiver action. |
+
+For a situation already in the v2 ledger, request the body with
+
+```bash
+curl -sS http://127.0.0.1:8080/v1/connectors/format \
+  -H 'Content-Type: application/json' \
+  -d '{"connector":"splunk_es_hec","situation_uid":"REPLACE_WITH_LEDGER_UID"}'
+```
+
+An unknown UID returns HTTP 404. A successful response means the payload was formatted. In particular, a CAEP payload is unsigned and formatting it does not revoke a session. The hybrid outbox uses its own case schema and `case_id`. It requires a separate delivery mapping.
+
+## Hybrid identity lineage and standing trust
+
+The [v3 registry](contracts/tier1/esr_semantic.v3.yaml) groups **55 relationship kinds into 17 semantic classes**. The [compiler](crates/irongraph-esr/src/lib.rs) checks legacy coverage, roles, costs and remedies, then computes a mapping digest. The hybrid projection uses a locally approved inventory with explicit Tier-0 flags. It keeps the following questions separate.
+
+| Question | Representative relationships | How to interpret the answer |
+|---|---|---|
+| Who created, deployed or sponsors the identity? | `CREATED_BY`, `DEPLOYED_BY`, `SPONSORED_BY`, `OWNED_BY_TEAM` | Attribution supports investigation and review. It confers no control. |
+| Which object can reveal a credential? | `CAN_READ_STORE`, `CONTAINS_SECRET`, `AUTHENTICATES_AS` | Require evidence for the particular readable object and active credential version. A variable name alone cannot establish equality. |
+| Who was allowed to use it, and who did? | `AUTHORIZED_CONSUMER`, `CONSUMED_BY` | Evaluate a declaration at the time of use. Preserve missing coverage as uncertainty. |
+| Which identity carries an agent's authority? | `INSTANTIATES_CLASS`, `INVOKED_BY`, `AGENT_RUNS_AS`, `INVOKES_MCP_TOOL`, `TOOL_ACTS_AS` | Distinguish a class, one runtime, an invoker, an effective tool grant and the downstream principal. |
+| What can be reached or renewed? | `CAN_ASSUME_ROLE`, `CAN_MINT_AS`, `CAN_ACCESS_RESOURCE`, `ACCESSED_RESOURCE` | Separate control, reissuance, potential data impact and successful activity. |
+
+### Evidence intake and replay
+
+[`prepare-evidence`](crates/irongraph-lineage/src/discovery.rs) accepts normalized issuer, creation, sponsorship, placement, consumer grant and provider-use records. It joins issuer, account, public credential ID and version. Actual use also needs a matching request, session and time-valid caller receipt. Unresolved joins fail preparation.
+
+```bash
+target/debug/irongraph-server prepare-evidence \
+  --trust tests/fixtures/hybrid/trust.json tests/fixtures/hybrid/metadata.json
+```
+
+Authenticate source exports before preparation. The command emits an unsigned page and its signing bytes. An approved producer signs the decoded bytes with Ed25519 outside the CLI. Import verifies the signature, tenant, producer scope, sequence and evidence shape. Only send opaque references. Keep credential values, raw tokens and any keyed equality index inside the collection boundary.
+
+- **History.** [The SQLite journal](crates/irongraph-server/src/hybrid.rs) commits each page and its cases together. `--revision` selects what had been accepted. `--at` selects when facts were effective. Exact retries return their original revision. Gaps block complete coverage until contiguous replay catches up. Signed conflicts require a reconciled journal.
+- **Coverage.** A page supplies changes and a replacement coverage checkpoint. Omission cannot delete a relationship. Deletion withdraws only the producer's support. Negative claims need the relevant subject, relation, interval, permissions, pagination, reconciliation and canary evidence.
+- **Paths.** [The projection](crates/irongraph-graph/src/hybrid.rs) uses 0–1 search. The four edges `P → CI → K1 → S → T` cost two because the placement and authentication transitions each cost zero. One observed task context can combine with unconditional grants. Different task contexts cannot be spliced together.
+- **Change review.** A weighted cut considers only priced, remediable relationships. `compare` flags new principal–sink pairs, new data actions or missing coverage. A signed withdrawal plus loss of all possible routes can establish observed disconnection within the selected context. Check prior sessions, alternate contexts and replacement workload health separately.
+- **Case delivery.** `outbox` exports pending episodes with supporting facts, witnesses, impacts and governance context. `ack CASE_ID RECEIPT` records delivery. A signal that disappears and later returns opens a new episode. Acknowledgment has no effect on reachability.
+
+### What survives a credential change?
+
+`graph.tre_a` reports exposed content origins separately from eligible principals. Inspect the actual origin, runtime, sink and ordered edges in `routes`. Several agents may share one origin. `graph.standing` lists static bindings, renewal rights, ambient runtimes, sessions, downstream identities and unclassified credentials. `coverage` leaves rates null when the independent source inventory or denominator is missing. The [signed trace](tests/hybrid_cli.sh) shows why a 4,000 basis point improvement in the simulated principal TRE can leave TRE-A unchanged.
+
+`preflight` simulates a normalized proposed page across task contexts. `plan`, `reserve` and `readback` check a scoped change, two approvals, action budgets, signed withdrawals and workload outcomes. `cutover` additionally checks short-lived replacement use and independently attested negative controls. These commands never mutate a provider. See the [review workflow](docs/operations.md#review-a-change).
+
+### Four read-only investigation tools
+
+Use the Bash variables from the quick start to inspect K1 at the time of R's activity.
+
+```bash
+"${ig[@]}" tool lineage.get_secret_blast_radius K1 --revision 3 --at 1700000002 --context task1
+```
+
+[Tool sessions](crates/irongraph-mcp/src/hybrid.rs) pin one reader, begin with alias `N01` and allow eight calls. The other tools are `lineage.get_sponsor_chain`, `agent.get_runtime_profile` and `lineage.get_collector_coverage`. The operator-facing `explain` and `outbox` commands contain source identifiers. Restrict those exports accordingly.
+
+### Pillar 4 · Workload and agent standing trust
+
+[Governance reviews](crates/irongraph-server/src/governance.rs) compare sponsors, approved consumers, observed consumers and renewal authorities. Recommendations include requesting attestation, transferring sponsorship, restricting reissuance, reconciling usage and planning federation. Review intervals are 30, 90 or 180 days based on protection, reach and uncertainty.
+
+The inventory tracks credential posture and agent mediation independently. A short-lived credential can still be used through an unmediated tool.
+
+| Credential axis | Agent mediation axis |
+|---|---|
+| `C0` static bearer credential | `M0` direct, unmediated access |
+| `C0b` bearer constrained by provider conditions | `M1` sandboxed endpoint with a task broker |
+| `C1` short-lived federated bearer | `M2` per-invocation enforcement at a policy enforcement point |
+| `C2` short-lived, sender-constrained authority | `M3` mediation with provenance, scope intersection and step-up approval |
+
+These are independent inventory classifications. [Gatehouse](gatehouse/src/lib.rs) implements the receiver check for a single, non-renewable invocation. It verifies a separately signed [graph decision](crates/irongraph-server/src/hybrid/authority.rs) and binds the exact downstream principal, operation, task context, issuer and authenticated sender to the tenant, audience, subject, class, instance, tool, manifest, target, exact argument digest, policy epoch and graph revision. Tasks last at most 180 seconds, or 60 seconds when approval is required. Tier-0 tools require two distinct approved keys.
+
+The receiver checks instance, class and fleet suspensions and consumes the nonce transactionally before invoking the resource callback. The resource signs the observed outcome for reconciliation with the [authority record](crates/irongraph-wire/src/lib.rs). Replicas need a shared ledger. The host must provide trusted time, authenticated transport and downstream idempotency. The [receiver test](gatehouse/tests/receiver.rs) covers changed arguments, replay across two handles and a suspended class returning under a new instance.
+
+The [receiver rehearsal](tests/production.py) calls `hybrid attest`, consumes an exact signed proof through `ig-receiver read`, refuses replay and records the independent receipt with `hybrid usage`. Broader endpoint, SaaS and cloud discovery, provider-side policy evaluation, workload federation issuance, distributed revocation and live provider remediation remain [rollout work](irongraph_hybrid.md#92-migration-plan).
+
+## Self-hosted triage and deterministic Cedar SOAR
+
+The model proposes an explanation and actions. The policy evaluator decides which actions are permitted for the supplied context. The distinction matters when a detector has strong evidence of misuse but incomplete coverage or a protected target makes automatic containment unsafe.
+
+| Step | Implementation |
+|---|---|
+| Prepare evidence | [Enrichment](crates/irongraph-enricher/src/) combines graph context, telemetry and baselines. It extracts features from attacker-writable fields and can call an isolated, tool-less summarizer. Treat its output as tainted. |
+| Investigate | [The SGLang client](crates/irongraph-sglang/src/) uses the [versioned prompt](contracts/system_prompt.v8.0.0.txt), read-only tools and [structured verdict schema](contracts/verdict_schema.json). Positional aliases map evidence to a situation. Decoded references are checked before rehydration. |
+| Calibrate | [The external calibrator](crates/irongraph-calibrator/src/) computes a conservative score and a 90% interval width in integer basis points. The implementation includes hierarchical Bayesian calibration and per-trigger isotonic fitting. |
+| Build policy context | [The context builder](crates/irongraph-cedar/src/tcb.rs) rereads graph state and combines freshness, reachability, change provenance, reversibility, model classification, calibration, velocity counters and supplied approval evidence. |
+| Evaluate and record | [The decision point](crates/irongraph-cedar/src/pdp.rs) evaluates proposed actions under the current rollout mode. [The decision ledger](crates/irongraph-server/src/worm_ledger.rs) chains records by hash. Protect durable copies and checkpoints independently for retention and rollback resistance. |
+| Review outcomes | [Analyst feedback](crates/irongraph-server/src/feedback.rs) records primary adjudication and requires a different analyst ID for confirmation. Confirmed samples can feed calibrator refitting. |
+
+The [nine v2 read-only tools](crates/irongraph-mcp/src/schemas.rs) cover graph neighborhoods, Tier-0 choke points, actor timelines, OAuth grant metadata, entity baselines, edge provenance, source health, graph changes and remediation candidates. The hybrid tool set is separate so the existing model's vocabulary stays stable.
+
+### Which Cedar engine runs?
+
+| Path | Evaluator and checks |
+|---|---|
+| HTTP `serve` and `verify-cedar` | The repository's [v2 parser](crates/irongraph-cedar/src/ast.rs) evaluates [Track A](contracts/policies/track_a_v2.1.cedar). [Four bounded checks](crates/irongraph-cedar/src/verifier.rs) exercise Tier-0 protection, fail-closed auto-closure, velocity limits and reversible unauthorized change rollback. |
+| `verify-hybrid` and `hybrid shadow` | The [official Cedar engine integration](crates/irongraph-cedar/src/hybrid.rs) strictly validates the [v4.1 schema](contracts/tier1/irongraph.v4.1.cedarschema) and [policy bundle](contracts/policies/track_a_v4.1.cedar). The CLI evaluates offline vectors. Eligible D6 and D7 signals also carry graph-derived shadow decisions. Missing autonomy and effect evidence force denial. Neither path dispatches actions. |
+
+V2 starts in `OBSERVE_ONLY_SHADOW`. Later rollout modes progressively admit advisory remediation, escalation and bounded containment proposals. The server's `executed_actions` entries and generated PR references are local records. Provider API calls, PR creation and proof of downstream effect require external integration. The v2 quorum fields are caller-supplied attestations. Verify hardware approvals and authenticated identities at a trusted boundary.
+
+To exercise the hybrid policy using the quick-start journal, run
+
+```bash
+"${ig[@]}" shadow RevokePubliclyExposedCredential K1 "$fixtures/shadow.json" \
+  --revision 3 --at 1700000002 --context task1
+```
+
+The hypothetical public-exposure vector returns `would_allow: false` and `dispatched: false` because K1 reaches T. The vector tests the guard and adds no evidence to the journal.
+
+### Run the HTTP service
+
+For model-backed triage, provision a compatible checkpoint and SGLang environment. The [verdict launcher](deploy/sglang/launch_verdict.sh) and optional [summarizer launcher](deploy/sglang/launch_summarizer.sh) are deployment examples. Match the served model name to the client, check the model-specific parser flags and keep the summarizer isolated from tool and action credentials.
+
+```bash
+# Run in a separate terminal on the inference host with a provisioned checkpoint.
+HOST=127.0.0.1 MODEL_PATH=/models/inkling-2-mini-secgraph-v2.1 \
+  SERVED_MODEL_NAME=inkling-2-mini-secgraph-v2.1 \
+  bash deploy/sglang/launch_verdict.sh
+```
+
+```bash
+# Run the HTTP service on the same host for a local evaluation.
+state_dir=$(mktemp -d)
+target/debug/irongraph-server serve --bind 127.0.0.1:8080 \
+  --sglang-verdict-url http://127.0.0.1:30000 \
+  --sglang-verdict-model inkling-2-mini-secgraph-v2.1 \
+  --state-dir "$state_dir" --shadow-mode
+```
+
+**Keep the HTTP listener private.** The [Axum router](crates/irongraph-server/src/api.rs) exposes graph mutations, ledger data, feedback and rollout controls. The binary requires [tenant access configuration](docs/operations.md#configure-access) outside loopback shadow mode. Without an access file, loopback shadow permits graph changes and reads and rejects administrative routes. Use trusted TLS termination. Shadow mode still allows inference requests. Set `IRONGRAPH_AUTO_TRIAGE=false` for local graph inspection without automatic model calls. Optional state snapshots retain nodes, edges, tombstones, admission faults, remediation records and ledger entries.
+
+## HTTP API
+
+The [request structures and route handlers](crates/irongraph-server/src/api.rs) define the wire contract. For signed v3 ingestion, use [hybrid listen](docs/operations.md#receive-and-deliver-evidence) with `POST /v3/pages`, `POST /v3/explain` and `GET /v3/cases`.
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/health` | Inspect graph size, TRE, cut size, model and policy identifiers, stale sources and ledger count. |
+| GET | `/ready` | Check source freshness, admission faults and ledger integrity. |
+| POST | `/v1/telemetry/raw` | Submit a `raw` envelope with source, account, receipt time and `raw_json`, plus optional `apm` context. |
+| POST | `/v1/graph/node` | Upsert a graph node and return resulting D1 situations. |
+| POST | `/v1/graph/edge` | Submit an edge and optional creating event. Inspect admission faults and reachability deltas. |
+| POST | `/v1/graph/edge/delete` | Remove an edge by `edge_id` and inspect CDC-confirmed closures. |
+| POST | `/v1/graph/speculative-gate` | Evaluate a proposed state change before merge. |
+| POST | `/v1/detectors/d4/audit` | Trigger an ingestion integrity audit. |
+| POST | `/v1/detectors/d5/snapshot` | Refresh exposure, cut and detector phase. |
+| POST | `/v1/triage/situation` | Run enrichment, inference, calibration and policy evaluation for a supplied situation. |
+| GET | `/v1/cedar/verify` | Inspect the four v2 policy checks and any counterexamples. |
+| POST | `/v1/cedar/rollout-mode` | Change the in-process policy rollout mode. Restrict to authorized operators. |
+| GET | `/v1/remediations` | List path remediation records and closure state. |
+| GET | `/v1/ledger/worm` | Inspect the hash-chained decision history and integrity result. |
+| POST | `/v1/connectors/format` | Render a ledger record using a connector identifier and situation UID. |
+| POST | `/v1/feedback/submit` | Submit the first analyst's adjudication. |
+| POST | `/v1/feedback/confirm` | Confirm with a second analyst ID. |
+| POST | `/v1/calibrator/refit` | Refit the calibrator using confirmed samples. |
+
+## WORLDSIM and model development
+
+[WORLDSIM](causal_factory/worldsim/) separates simulated ground truth (`G_true`) from the graph available to the model (`G_obs`). This lets a training example distinguish a path that never existed from one hidden by delayed collection, missing permissions or faulty identity resolution.
+
+| Tier | Purpose |
+|---|---|
+| 1 · Enterprise investigations | Fit a structural profile from closed investigations and reserve a temporal holdout. Review data handling before supplying real incidents. |
+| 2 · Calibration scenarios | Generate reference campaigns for simulation and fidelity checks. |
+| 3 · Counterfactual families | Vary graph state, telemetry, visibility and horizon across related examples. |
+| 4 · Untrusted content | Exercise field isolation and the quarantined summarizer with adversarial content and benign look-alikes. |
+| 5 · Ingestion faults | Exercise 16 failure types including partial pagination, permission drift, reordering, clock skew and stale caches. |
+
+The [seven-stage runner](causal_factory/run_enterprise_factory.sh) invokes the [generation, QA and training scripts](causal_factory/scripts/). With Python dependencies from [requirements.txt](causal_factory/requirements.txt) installed, run the included sample in dry-run mode.
+
+```bash
+TINKER_MODE=--dry-run bash causal_factory/run_enterprise_factory.sh \
   causal_factory/examples/sample_enterprise_tier1_incidents.jsonl \
   ./out/enterprise_run
 
-# Run live fine-tuning on Thinking Machines Tinker (requires `pip install tinker` + TINKER_API_KEY):
-export TINKER_API_KEY="tk-..."
-TINKER_MODE="" bash causal_factory/run_enterprise_factory.sh \
-  /path/to/your_org_closed_ir.jsonl \
-  ./out/prod_tinker_run
-```
-
----
-
-## Part III — End-to-End Self-Hosted SGLang Production Integration
-
-Organizations host their verified `Inkling-2-Mini-SecGraph` checkpoint (and companion tool-less `secgraph-summarizer`) on their own GPU infrastructure via **SGLang** (`TP=1` on H200/B200, ~20 GB VRAM footprint in NVFP4/MXFP8 leaving 120–160 GB for RadixAttention KV cache).
-
-### 3.1 Launch Self-Hosted SGLang Servers (`deploy/sglang/`)
-```bash
-# 1. Verdict reasoning server (RadixAttention prefix cache + XGrammar static FSM + SPIFFE TLS)
-MODEL_PATH=/models/inkling-2-mini-secgraph-v2.1 \
-  SERVED_MODEL_NAME=inkling-2-mini-secgraph-v2.1 \
-  bash deploy/sglang/launch_verdict.sh
-
-# 2. Isolated quarantined summarizer (separate GPU pool, zero tool/Cedar egress)
-MODEL_PATH=/models/secgraph-summarizer-v2.1 \
-  SERVED_MODEL_NAME=secgraph-summarizer-v2.1.1 \
-  bash deploy/sglang/launch_summarizer.sh
-```
-
-### 3.2 Run Pre-Deployment Safety Gates & Launch IronGraph Server
-```bash
-# 1. Gate 0: Verify semantic contract compatibility between model training manifest and production manifest
-cargo run --bin irongraph-server -- gate0-check \
+target/debug/irongraph-server gate0-check \
   --training-manifest ./out/enterprise_run/tinker_model/training_manifest.yaml \
   --production-manifest contracts/manifest.yaml
-
-# 2. Symbolic Cedar Verification: Formally verify all 4 Track A v2.1 safety theorems
-cargo run --bin irongraph-server -- verify-cedar
-
-# 3. Implementation Parity CI: Run 5,000-world deterministic Behavioral Equivalence check
-cargo run --bin irongraph-server -- equivalence-ci --worlds 5000
-
-# 4. Launch IronGraph Production Runtime connected to your self-hosted SGLang endpoints
-#    Starts in Gate 2 Shadow Mode (`--shadow-mode true`) by default for 30-day calibration
-cargo run --release --bin irongraph-server -- serve \
-  --bind 0.0.0.0:8080 \
-  --sglang-verdict-url https://secgraph-verdict-sglang.irongraph-t0.svc:30000 \
-  --sglang-verdict-model inkling-2-mini-secgraph-v2.1 \
-  --sglang-summarizer-url http://secgraph-summarizer-sglang.irongraph-t0.svc:30001 \
-  --spiffe-identity-pem /run/spire/certs/svid_and_key.pem \
-  --spiffe-ca-bundle /run/spire/certs/bundle.pem \
-  --shadow-mode
 ```
 
-### 3.3 Core Production HTTP API Endpoints (`crates/irongraph-server/src/api.rs`)
-* `GET  /health` — Live node/edge counts, TRE ratio, global Dinic min-cut cardinality, manifest version, Cedar policy SHA-256.
-* `POST /v1/telemetry/raw` — Ingest raw vendor telemetry → OCSF v1.10.0 normalizer (`ocsf.dlq.v1` on violation) → Cryptographic Entity Resolution → `D2`/`D3` + CEP.
-* `POST /v1/graph/node` | `/v1/graph/edge` | `/v1/graph/edge/delete` — BloodHound OpenGraph CDC commits, `D1` Path Creation firing, and §1.7 CDC-confirmed path closure.
-* `POST /v1/graph/speculative-gate` — Pre-merge CI/CD Speculative Graph Gating for Terraform/Pulumi/Crossplane/IAM PRs.
-* `POST /v1/detectors/d4/audit` | `/v1/detectors/d5/snapshot` — Trigger `D4` ingestion-integrity audit (`UNKNOWN_STALE` propagation) and `D5` estate TRE posture snapshot.
-* `POST /v1/triage/situation` — Full End-to-End Enricher → AWF Feature Isolation → Self-Hosted SGLang Multi-Turn OODA Loop (9 MCP tools + static XGrammar FSM) → Post-Decode Bounds Re-Hydration → Hierarchical Bayesian Calibrator → Cedar TCB & Track A v2.1 PDP → WORM Forensic Ledger.
-* `GET  /v1/ledger/worm` — Inspect tamper-evident SHA-256 hash-chained WORM forensic reasoning ledger and verify chain integrity.
-* `POST /v1/connectors/format` — Format any ledger decision into native Splunk ES, Sentinel, Chronicle, Falcon, XSOAR, Tines, Torq, ServiceNow, or CAEP payloads.
-* `GET  /v1/cedar/verify` | `POST /v1/cedar/rollout-mode` — Run live Cedar theorem verification and manage Gate 2 Shadow → Gate 3A/3B/3C TRE-gated rollout transitions.
-* `POST /v1/feedback/submit` | `/v1/feedback/confirm` | `/v1/calibrator/refit` — Gate 4 Dual-Analyst Adjudication flywheel (rejects single-analyst self-approval) and real-distribution calibrator refitting.
+The run packages SFT splits, reinforcement-learning environments, summarizer examples, evaluation suites and a release manifest. Dry-run mode exercises packaging and training configuration without submitting a live Tinker job. Gate 0 compares the training manifest to the [deployment manifest](contracts/manifest.yaml). An exact match establishes contract compatibility. Model quality, data privacy and live provider behavior require separate evaluation.
 
----
+## Development and verification
 
-## Repository Structure
-
-```text
-irongraph/
-├── Cargo.toml                           # 10-crate Rust workspace
-├── contracts/                           # Part IV Shared Semantic Contracts (Rust + WORLDSIM)
-│   ├── manifest.yaml                    # Production Deployment Contract Manifest (Gate 0)
-│   ├── esr.yaml                         # Edge Semantics Registry v2.1.0 (LINEAGE_SPECIFIC vs SHARED_HUB)
-│   ├── collector_models.yaml            # Per-domain collector bounds, scopes, canary SLAs
-│   ├── freshness_registry.yaml          # Authoritative source freshness & DLQ thresholds
-│   ├── awf_registry.yaml                # Attacker-Writable Field Registry (excluded from joins & prompts)
-│   ├── tier0_registry.yaml              # Expanded immutable Tier-0 Asset Registry
-│   ├── verdict_schema.json              # Static 100%-cached XGrammar positional-alias FSM schema
-│   ├── summarizer_schema.json           # Strict 3-field tainted JSON schema for secgraph-summarizer
-│   ├── system_prompt.v8.0.0.txt         # Immutable RadixAttention prefix prompt
-│   └── policies/track_a_v2.1.cedar      # Track A v2.1 Cedar Policy Bundle (4 verified theorems)
-├── crates/
-│   ├── irongraph-contracts/             # Part IV types, OCSF v1.10.0, PositionalAliasMap, Gate 0
-│   ├── irongraph-telemetry/             # OCSF normalizer/DLQ, Crypto Entity Resolution, Drift Tap
-│   ├── irongraph-graph/                 # OpenGraph CDC, Reverse-BFS, Brandes centrality, Dinic Min-Cut, Speculative PR Gate
-│   ├── irongraph-detectors/             # D1–D5 dynamic path detectors & 15m CEP Situation Aggregator
-│   ├── irongraph-enricher/              # AWF Feature Extractor, Quarantined Summarizer client, Aliaser, Router
-│   ├── irongraph-mcp/                   # 9 Read-Only MCP Tools + Bidirectional Positional Alias Proxy
-│   ├── irongraph-sglang/                # Self-hosted SGLang mTLS client, RadixAttention OODA loop, XGrammar FSM gate
-│   ├── irongraph-calibrator/            # External Hierarchical Bayesian (Regime 1) + PAVA Isotonic (Regime 2)
-│   ├── irongraph-cedar/                 # TCB Context Builder, Track A v2.1 PDP, Symbolic Verifier, CDC Path Manager
-│   └── irongraph-server/                # Production Axum server, WORM ledger, SOC/SOAR connectors, Equivalence CI CLI
-├── causal_factory/                       # Part II WORLDSIM Causal Dataset Factory & Tinker Fine-Tuning
-│   ├── worldsim/                        # Layers A–G, 10 do() interventions, TriageEnv, V1–V12, Gates G1–G9
-│   ├── scripts/                         # 00_onboard_enterprise_tier1.py .. 07_finetune_tinker.py
-│   ├── examples/                        # Sample enterprise Tier-1 onboarding JSONL
-│   └── run_enterprise_factory.sh        # One-command Tier 1–5 generation + QA + Tinker pipeline
-└── deploy/                              # Production Deployment Blueprints
-    ├── sglang/                          # Self-hosted SGLang verdict & summarizer launch scripts
-    ├── k8s/                             # Physically isolated GPU pools, SPIFFE CSI, zero-egress NetworkPolicies
-    ├── envoy/                           # Envoy PEP mTLS + per-session rate-limit config for MCP tools
-    ├── vector/                          # Vector OCSF v1.10.0 edge normalizer + Redpanda routing
-    ├── cypher/                          # Neo4j/Memgraph constraints, indexes, §1.3.5 path explanation query
-    ├── Dockerfile                       # Multi-stage Rust production image
-    └── docker-compose.yml               # Local/staging stack (Redpanda, Redis, Memgraph, Vector, IronGraph)
-```
-
----
-
-## Development & Verification
+Use [the production rehearsal](tests/verify_production.sh) for the complete local release checks. Run `bash tests/verify_hybrid.sh` for the core sequence with cached Rust dependencies, the Python factory environment and loopback access. It includes Clippy, the V13/V14 citation checks and a temporary dry-run factory build. Individual Rust and CLI checks follow.
 
 ```bash
-# Run all Rust unit & end-to-end integration tests (includes live mock SGLang OODA test):
-cargo test --workspace
-
-# Run full Part II WORLDSIM dataset factory + QA Gates G1–G9 + Tinker dry-run:
-bash causal_factory/run_enterprise_factory.sh
+cargo fmt --all -- --check
+cargo fmt --manifest-path gatehouse/Cargo.toml -- --check
+cargo test --locked --workspace
+cargo test --locked --manifest-path gatehouse/Cargo.toml
+target/debug/irongraph-server verify-cedar
+target/debug/irongraph-server verify-hybrid
+target/debug/irongraph-server equivalence-ci --worlds 5000
+bash tests/hybrid_cli.sh
 ```
+
+- [HTTP integration tests](crates/irongraph-server/tests/end_to_end.rs) exercise the local mock inference server, traversal, integrity, policy and CDC closure. They require loopback socket access.
+- [Hybrid integration tests](crates/irongraph-server/tests/hybrid.rs) cover signed replay, temporal and context isolation, independent support, missing coverage, read-back, recurrence and alias handling.
+- [Graph tests](crates/irongraph-graph/src/hybrid.rs) compare 0–1 witnesses with exhaustive distances across 729 directed three-node graphs. The [5,000-world check](crates/irongraph-server/src/equivalence.rs) exercises a separate seeded v2 oracle.
+- [Gatehouse tests](gatehouse/tests/receiver.rs) run separately because the receiver has its own package and lockfile.
+
+### Repository map
+
+The [Rust workspace](Cargo.toml) contains 13 crates. Gatehouse builds independently and shares [wire contracts](crates/irongraph-wire/src/lib.rs) with the server.
+
+| Area | Where to start |
+|---|---|
+| Contracts and admission | [Shared schemas and policies](contracts/) · [Rust contract types](crates/irongraph-contracts/) · [ESR compiler](crates/irongraph-esr/) |
+| Collection and analysis | [Telemetry](crates/irongraph-telemetry/) · [Signed lineage](crates/irongraph-lineage/) · [Graph algorithms](crates/irongraph-graph/) · [Detectors](crates/irongraph-detectors/) |
+| Reasoning and response | [Enricher](crates/irongraph-enricher/) · [MCP](crates/irongraph-mcp/) · [SGLang](crates/irongraph-sglang/) · [Calibrator](crates/irongraph-calibrator/) · [Cedar](crates/irongraph-cedar/) · [Server](crates/irongraph-server/) |
+| Receiver and verification | [Gatehouse](gatehouse/) · [Signed fixtures](tests/fixtures/hybrid/) · [Integration tests](crates/irongraph-server/tests/) |
+| Models and infrastructure | [Dataset factory](causal_factory/) · [Deployment templates](deploy/) · [Hybrid operator guide](docs/hybrid.md) |

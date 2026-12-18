@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+irongraph-wire = { path = "../irongraph-wire" }
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
@@ -28,3 +29,14 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+irongraph-lineage.workspace = true
+irongraph-esr.workspace = true
+
+ring.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+gatehouse={ path = "../../gatehouse" }
+tower = { workspace = true, features = ["util"] }

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IronGraph Hybrid Enrichment Payload v3.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "payload_schema_version",
+    "detector",
+    "revision",
+    "valid_at",
+    "mapping_digest",
+    "lineage_context"
+  ],
+  "properties": {
+    "payload_schema_version": { "type": "string", "const": "3.0.0" },
+    "detector": { "type": "string" },
+    "revision": { "type": "integer", "minimum": 0 },
+    "valid_at": { "type": "integer", "minimum": 0 },
+    "mapping_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "lineage_context": {
+      "type": "object",
+      "required": [
+        "subject",
+        "credential_axis",
+        "mediation_axis",
+        "semantic_path",
+        "storage",
+        "authorized_consumers",
+        "observed_consumer",
+        "negative_evidence_valid",
+        "sponsor",
+        "marginal_tre_reduction_bp",
+        "ephemeral_delegation_chain",
+        "camel_taint_summary"
+      ],
+      "properties": {
+        "subject": { "type": "string", "pattern": "^N(0[1-9]|[1-9][0-9])$" },
+        "credential_axis": { "type": "string", "enum": ["C0", "C0b", "C1", "C2", "UNKNOWN"] },
+        "mediation_axis": { "type": "string", "enum": ["M0", "M1", "M2", "M3", "UNKNOWN"] },
+        "semantic_path": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["edge", "class", "vendor_kind", "remediation"],
+            "properties": {
+              "edge": { "type": "string", "pattern": "^G(0[1-9]|[1-9][0-9])$" },
+              "class": { "type": "string" },
+              "vendor_kind": { "type": "string", "pattern": "^V(0[1-9]|[12][0-9]|3[0-2])$" },
+              "remediation": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "storage": { "type": "array" },
+        "authorized_consumers": { "type": "array", "items": { "type": "string" } },
+        "observed_consumer": { "type": ["object", "null"] },
+        "negative_evidence_valid": { "type": "boolean" },
+        "sponsor": { "type": ["object", "null"] },
+        "marginal_tre_reduction_bp": { "type": "integer" },
+        "ephemeral_delegation_chain": { "type": "array", "items": { "type": "string" } },
+        "camel_taint_summary": {
+          "type": "object",
+          "required": ["tainted_args_present", "label_signature_valid"],
+          "properties": {
+            "tainted_args_present": { "type": "boolean" },
+            "label_signature_valid": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}

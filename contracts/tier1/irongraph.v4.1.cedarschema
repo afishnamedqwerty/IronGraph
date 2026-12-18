@@ -1,0 +1,50 @@
+namespace SOAR {
+  entity ReasoningEngine;
+  entity QuorumExecutor;
+  entity AssetGroup;
+  entity Target in [AssetGroup];          // TCB places a target in AssetGroup::"Tier0_Effective" per §6.5
+
+  type TcbContext = {
+    reach_status: String,
+    all_relevant_sources_fresh: Bool,
+    open_d4_in_region: Bool,
+    trust_edge_age_hours: Long,
+    actor_probationary: Bool,
+    canary_touched: Bool,
+    model_triage_class_benign: Bool,
+    model_triage_class_tp: Bool,
+    calibrator_score_bp: Long,
+    calibrator_ci_width_bp: Long,
+    partition_actions_5m: Long,
+    partition_action_budget_5m: Long,
+    global_actions_5m: Long,
+    global_action_ceiling_5m: Long,
+    trigger_d1: Bool, trigger_d6a: Bool, trigger_d6b: Bool, trigger_d6d_public: Bool, trigger_d7: Bool,
+    negative_evidence_valid: Bool,
+    min_evidence_collector_age_days: Long,
+    credential_axis: String,
+    prior_consumer_block_applied: Bool,
+    active_authorized_consumers_7d: Long,
+    kill_scope: String,
+    action_target_verified: Bool,
+    effect_scope_verified: Bool,
+    autonomy_evidence_passed: Bool,
+    coverage_complete: Bool,
+    consumer_isolatable: Bool,
+    dependency_safety_verified: Bool,
+    sustained_misuse_verified: Bool,
+    public_exposure_verified: Bool,
+    playbook_presigned_by_quorum: Bool,
+    playbook_trigger_conditions_met: Bool,
+    playbook_action_reversible: Bool,
+    quorum_service_verified: Bool,
+    quorum_distinct_signers: Long,
+    quorum_all_signers_tier0_ic: Bool
+  };
+
+  action "AutoCloseSituation", "BlockUnregisteredSecretConsumer", "QuarantineSecretArtifact",
+         "RevokePubliclyExposedCredential", "InvokeKillSwitchInstance", "InvokeKillSwitchClass",
+         "InvokeKillSwitchFleet", "ThrottleIntegrationEgress", "EmitCaepSessionRevoked",
+         "RevokeOAuthClient", "ExecuteTier0Playbook"
+    appliesTo { principal: [ReasoningEngine, QuorumExecutor], resource: [Target], context: TcbContext };
+}

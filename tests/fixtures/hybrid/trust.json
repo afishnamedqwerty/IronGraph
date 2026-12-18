@@ -1,0 +1,72 @@
+{
+  "tenant": "synthetic",
+  "producers": {
+    "fixture": {
+      "public_key": "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+      "scope": "test",
+      "kinds": [
+        "AUTHENTICATES_AS",
+        "AUTHORIZED_CONSUMER",
+        "CALLED_TOOL",
+        "CAN_ACCESS_RESOURCE",
+        "CAN_ASSUME_ROLE",
+        "CAN_READ_STORE",
+        "CONSUMED_BY",
+        "CONTAINS_SECRET",
+        "CREATED_BY",
+        "INGESTS_UNTRUSTED_CONTENT",
+        "INVOKES_MCP_TOOL",
+        "SPONSORED_BY",
+        "TOOL_ACTS_AS"
+      ],
+      "max_age_s": 300,
+      "canary_sla_s": 600
+    }
+  },
+  "nodes": {
+    "H": {
+      "role": "Human"
+    },
+    "A": {
+      "role": "Human"
+    },
+    "P": {
+      "role": "Human"
+    },
+    "W": {
+      "role": "Workload"
+    },
+    "S": {
+      "role": "Workload"
+    },
+    "T": {
+      "role": "Role",
+      "tier0": true
+    },
+    "CI": {
+      "role": "SecretStore"
+    },
+    "Vault": {
+      "role": "SecretStore",
+      "vault": true
+    },
+    "K1": {
+      "role": "SecretArtifact",
+      "credential": "C0"
+    },
+    "D": {
+      "role": "Resource"
+    },
+    "R": {
+      "role": "Runtime",
+      "registered": false,
+      "mediation": "M0"
+    },
+    "U": {
+      "role": "UntrustedContentSource"
+    },
+    "Tool": {
+      "role": "Tool"
+    }
+  }
+}

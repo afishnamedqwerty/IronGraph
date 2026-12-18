@@ -1,6 +1,6 @@
 use crate::{IronGraphPipeline, SocSoarConnectorKind};
 use axum::{
-    extract::State,
+    extract::{Path as AxumPath, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -124,7 +124,60 @@ pub fn build_router(pipeline: Arc<IronGraphPipeline>) -> Router {
         .route("/v1/feedback/submit", post(submit_feedback_handler))
         .route("/v1/feedback/confirm", post(confirm_feedback_handler))
         .route("/v1/calibrator/refit", post(refit_calibrator_handler))
+        .route("/mcp/v1/tools/:tool_name", post(mcp_tool_handler))
         .with_state(pipeline)
+}
+
+/// Read-only MCP tool endpoint matching `deploy/envoy/mcp-pep.yaml` (`/mcp/v1/tools/<tool_name>`).
+async fn mcp_tool_handler(
+    State(p): State<Arc<IronGraphPipeline>>,
+    AxumPath(tool_name): AxumPath<String>,
+    body: String,
+) -> Response {
+    let args: serde_json::Value = match parse_body(&body) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let mut alias_map = irongraph_contracts::PositionalAliasMap::default();
+    let mut runtime = irongraph_mcp::McpSessionRuntime::new(1);
+    let g = p.graph.read().await;
+    let ev_guard = p.ocsf_store.read().await;
+    let start_idx = ev_guard.len().saturating_sub(500);
+    let events: Vec<_> = ev_guard.iter().skip(start_idx).cloned().collect();
+    drop(ev_guard);
+    let oauth = p.oauth_grants.read().await;
+    let baselines = p.apm_baselines.read().await;
+    let stats_map: std::collections::HashMap<_, _> = p
+        .normalizer
+        .all_stats()
+        .into_iter()
+        .map(|s| (s.source.clone(), s))
+        .collect();
+    // Pre-register any canonical node/edge IDs passed in `seed_nodes` / `seed_edges` for positional lookup.
+    if let Some(seeds) = args.get("seed_nodes").and_then(|v| v.as_array()) {
+        for s in seeds.iter().filter_map(|v| v.as_str()) {
+            let _ = alias_map.register_node(s);
+        }
+    }
+    if let Some(seeds) = args.get("seed_edges").and_then(|v| v.as_array()) {
+        for s in seeds.iter().filter_map(|v| v.as_str()) {
+            let _ = alias_map.register_edge(s);
+        }
+    }
+    let stores = irongraph_mcp::McpBackingStores {
+        graph: &g,
+        ocsf_events: &events,
+        oauth_grants: &oauth,
+        apm_baselines: &baselines,
+        pipeline_stats: &stats_map,
+    };
+    match runtime.invoke(&tool_name, &args, &mut alias_map, &stores) {
+        Ok(out) => json_resp(StatusCode::OK, &out),
+        Err(err) => json_resp(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &json!({"error": err.to_string(), "tool": tool_name}),
+        ),
+    }
 }
 
 async fn health_handler(State(p): State<Arc<IronGraphPipeline>>) -> Response {
@@ -169,7 +222,7 @@ async fn ready_handler(State(p): State<Arc<IronGraphPipeline>>) -> Response {
         .map(|s| s.source)
         .collect();
     let worm_ok = p.worm_ledger.read().await.verify_chain_integrity();
-    let ready = worm_ok && stale_sources.is_empty();
+    let ready = worm_ok && stale_sources.is_empty() && g.admission_faults.is_empty();
     let code = if ready {
         StatusCode::OK
     } else {
@@ -179,6 +232,7 @@ async fn ready_handler(State(p): State<Arc<IronGraphPipeline>>) -> Response {
         code,
         &json!({
             "ready": ready,
+            "admission_faults": g.admission_faults,
             "worm_chain_verified": worm_ok,
             "stale_sources": stale_sources,
             "graph_revision": g.graph_revision(),
@@ -220,12 +274,18 @@ async fn cdc_edge_handler(State(p): State<Arc<IronGraphPipeline>>, body: String)
         Ok(v) => v,
         Err(r) => return *r,
     };
+    let fault = p.graph.read().await.admission_fault(&req.edge);
     let (deltas, situations) = p
         .cdc_upsert_edge(req.edge, req.creating_event.as_ref())
         .await;
     json_resp(
-        StatusCode::OK,
+        if fault.is_some() {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::OK
+        },
         &json!({
+            "admission_fault": fault,
             "reachability_deltas": deltas,
             "d1_situations": situations
         }),

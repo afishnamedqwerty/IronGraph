@@ -7,3 +7,5 @@ pub use engine::*;
 pub use mincut::*;
 pub use model::*;
 pub use speculative::*;
+
+pub mod hybrid;

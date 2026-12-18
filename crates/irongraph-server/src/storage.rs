@@ -12,6 +12,8 @@ pub struct DurableRuntimeState {
     pub nodes: Vec<OpenGraphNode>,
     pub edges: Vec<OpenGraphEdge>,
     pub deleted_tombstones: HashMap<String, u64>,
+    #[serde(default)]
+    pub admission_faults: std::collections::BTreeSet<String>,
     pub remediations: Vec<PathRemediationRecord>,
     pub worm_entries: Vec<WormLedgerEntry>,
 }
@@ -37,12 +39,21 @@ impl StatePersistence {
         Ok(Some(serde_json::from_str(&raw)?))
     }
 
-    /// Atomically persists runtime state via write-temp + rename so crashes never corrupt state.
+    /// Atomically persists runtime state via write-temp + fsync + rename + dir fsync so crashes never corrupt state.
     pub fn save(&self, state: &DurableRuntimeState) -> anyhow::Result<()> {
+        use std::io::Write;
         let tmp = self.state_file.with_extension("json.tmp");
         let bytes = serde_json::to_vec(state)?;
-        std::fs::write(&tmp, bytes)?;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        drop(f);
         std::fs::rename(&tmp, &self.state_file)?;
+        if let Some(parent) = self.state_file.parent() {
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
         Ok(())
     }
 }

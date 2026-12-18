@@ -37,6 +37,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     environment:
+      IRONGRAPH_ACCESS_FILE: "/run/secrets/irongraph-access.json"
       IRONGRAPH_BIND: "0.0.0.0:8080"
       IRONGRAPH_CONTRACTS_DIR: "/app/contracts"
       # Point to your organization's self-hosted SGLang inference endpoints:
@@ -44,8 +45,10 @@ services:
       SGLANG_VERDICT_MODEL: "${SGLANG_VERDICT_MODEL:-inkling-2-mini-secgraph-v2.1}"
       SGLANG_SUMMARIZER_URL: "${SGLANG_SUMMARIZER_URL:-http://host.docker.internal:30001}"
       IRONGRAPH_SHADOW_MODE: "${IRONGRAPH_SHADOW_MODE:-true}"
+    volumes:
+      - "${IRONGRAPH_ACCESS_FILE:?Set IRONGRAPH_ACCESS_FILE to the tenant access JSON}:/run/secrets/irongraph-access.json:ro"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       - redpanda
       - redis

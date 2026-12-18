@@ -21,7 +21,11 @@ impl D5ExposureDriftDetector {
         min_cut_edge_ids.sort();
 
         // Freeze TRE phase promotion whenever estate is empty or visibility is degraded (stale/pending)
-        let tre_gate_phase = if total_non_t0 == 0 || unknown_stale_count > 0 {
+        let tre_gate_phase = if total_non_t0 == 0
+            || unknown_stale_count > 0
+            || pending_count > 0
+            || !graph.admission_faults.is_empty()
+        {
             TreGatePhase::Phase1Tight
         } else {
             TreGatePhase::from_tre_ratio(tre_ratio)
@@ -29,7 +33,7 @@ impl D5ExposureDriftDetector {
 
         let mut reachable_by_kind: HashMap<String, usize> = HashMap::new();
         for node in graph.all_nodes() {
-            if graph.is_tier0(&node.id) {
+            if !graph.tre_eligible(node) {
                 continue;
             }
             if matches!(

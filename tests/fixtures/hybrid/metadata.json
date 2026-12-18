@@ -1,0 +1,133 @@
+{
+  "tenant": "synthetic",
+  "producer": "fixture",
+  "scope": "test",
+  "sequence": 1,
+  "event": "source-1",
+  "observed_at": 1700000002,
+  "issuance": [
+    {
+      "key": {
+        "issuer": "issuer-a",
+        "account": "test",
+        "credential_id": "public-ref",
+        "version": "v1"
+      },
+      "artifact": "K1",
+      "principal": "S",
+      "issued": 1699990000
+    }
+  ],
+  "receipts": [
+    {
+      "key": {
+        "issuer": "issuer-a",
+        "account": "test",
+        "credential_id": "public-ref",
+        "version": "v1"
+      },
+      "request": "req1",
+      "session": "session-a",
+      "actor": "R",
+      "context": "task1",
+      "valid_from": 1700000000,
+      "valid_until": 1700000010
+    }
+  ],
+  "observations": [
+    {
+      "key": {
+        "issuer": "issuer-a",
+        "account": "test",
+        "credential_id": "public-ref",
+        "version": "v1"
+      },
+      "at": 1700000002,
+      "evidence": "ref0",
+      "record": {
+        "type": "IssuerState",
+        "active": true
+      }
+    },
+    {
+      "key": {
+        "issuer": "issuer-a",
+        "account": "test",
+        "credential_id": "public-ref",
+        "version": "v1"
+      },
+      "at": 1700000002,
+      "evidence": "ref1",
+      "record": {
+        "type": "Placement",
+        "store": "CI",
+        "copy": "copy-a",
+        "present": true,
+        "public": false
+      }
+    },
+    {
+      "key": {
+        "issuer": "issuer-a",
+        "account": "test",
+        "credential_id": "public-ref",
+        "version": "v1"
+      },
+      "at": 1700000002,
+      "evidence": "ref2",
+      "record": {
+        "type": "ConsumerGrant",
+        "actor": "W",
+        "grant": "g1",
+        "approved": true
+      }
+    },
+    {
+      "key": {
+        "issuer": "issuer-a",
+        "account": "test",
+        "credential_id": "public-ref",
+        "version": "v1"
+      },
+      "at": 1700000002,
+      "evidence": "ref3",
+      "record": {
+        "type": "ProviderUse",
+        "request": "req1",
+        "session": "session-a",
+        "success": true
+      }
+    },
+    {
+      "key": {
+        "issuer": "issuer-a",
+        "account": "test",
+        "credential_id": "public-ref",
+        "version": "v1"
+      },
+      "at": 1700000002,
+      "evidence": "ref4",
+      "record": {
+        "type": "Creation",
+        "actor": "A"
+      }
+    },
+    {
+      "key": {
+        "issuer": "issuer-a",
+        "account": "test",
+        "credential_id": "public-ref",
+        "version": "v1"
+      },
+      "at": 1700000002,
+      "evidence": "ref5",
+      "record": {
+        "type": "Sponsorship",
+        "owner": "H",
+        "attestation": "att1",
+        "expires": 1700001000
+      }
+    }
+  ],
+  "coverage": []
+}

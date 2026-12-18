@@ -1,0 +1,11 @@
+[Unit]
+Description=IronGraph scoped signed metadata collector
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/irongraph/release/providers.py collect %h/.config/irongraph/collector.json
+TimeoutStartSec=180
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0

@@ -7,8 +7,8 @@ use irongraph_cedar::{
     PathRemediationState, PresignedTier0Playbook, SoarAction, VelocityBudgetStore,
 };
 use irongraph_contracts::{
-    ApmContext, ChangeProvenanceState, ContractBundle, EnrichedSituationPayload, OcsfEvent,
-    RehydratedVerdict, TreGatePhase,
+    ApmContext, ContractBundle, EnrichedSituationPayload, OcsfEvent, RehydratedVerdict,
+    TreGatePhase,
 };
 use irongraph_detectors::{
     D1PathCreationDetector, D2PathTraversalDetector, D3PreconditionDetector, D4IntegrityDetector,
@@ -24,7 +24,7 @@ use irongraph_mcp::{EntityApmBaseline, McpBackingStores, OAuthGrantMetadata};
 use irongraph_sglang::{OodaTraceDiagnostics, SglangClient, SglangTriageOrchestrator};
 use irongraph_telemetry::{EntityResolver, OcsfNormalizer, RawVendorEvent, WorldsimDriftTap};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use tokio::sync::RwLock;
 
@@ -144,6 +144,7 @@ impl IronGraphPipeline {
                     for (eid, ver) in saved.deleted_tombstones {
                         graph.restore_tombstone(eid, ver);
                     }
+                    graph.admission_faults.extend(saved.admission_faults);
                     graph.run_unbounded_sweep();
                     for rem in saved.remediations {
                         path_manager.restore_record(rem);
@@ -197,6 +198,7 @@ impl IronGraphPipeline {
                 nodes: g.all_nodes().cloned().collect(),
                 edges: g.all_edges().cloned().collect(),
                 deleted_tombstones: g.deleted_tombstones().clone(),
+                admission_faults: g.admission_faults.clone(),
                 remediations: self.path_manager.list_all(),
                 worm_entries: worm.entries().to_vec(),
             }
@@ -240,7 +242,7 @@ impl IronGraphPipeline {
         mut validated: OcsfEvent,
         apm: ApmContext,
     ) -> Result<(OcsfEvent, Vec<RawSituation>), serde_json::Value> {
-        let _res = self.resolver.resolve_event(&mut validated);
+        let resolution = self.resolver.resolve_event(&mut validated);
         let _drift_sample = self.drift_tap.maybe_sample(&validated);
 
         // Record bounded event history
@@ -262,68 +264,38 @@ impl IronGraphPipeline {
         let tre_phase = *self.current_tre_phase.read().await;
         let mut raw_findings: Vec<DetectorFinding> = Vec::new();
 
-        // Automatic ESR CDC mutation materialization from raw mutating identity events
-        if validated.is_mutating {
-            if let Some(esr_spec) = self.contracts.esr.edges.iter().find(|s| {
-                s.creating_events
-                    .iter()
-                    .any(|ce| ce == &validated.activity_name)
-            }) {
-                if let Some(target_native) = validated.target_native_id.as_deref() {
-                    let src_node = validated
-                        .canonical_actor_uuid
-                        .clone()
-                        .unwrap_or_else(|| validated.actor_native_id.clone());
-                    let dst_node = {
-                        let g = self.graph.read().await;
-                        g.resolve_existing_node_id(
-                            validated.target_canonical_id.as_deref(),
-                            &validated.metadata.source,
-                            target_native,
-                        )
-                        .or_else(|| validated.target_canonical_id.clone())
-                        .unwrap_or_else(|| target_native.to_string())
-                    };
-                    let collector_id = self
-                        .contracts
-                        .collectors
-                        .by_source(&validated.metadata.source)
-                        .map(|c| c.collector_id.clone())
-                        .unwrap_or_else(|| validated.metadata.source.clone());
-
-                    let derived_edge = OpenGraphEdge {
-                        edge_id: format!("cdc_{}", validated.metadata.uid),
-                        start: src_node,
-                        end: dst_node,
-                        kind: esr_spec.kind.clone(),
-                        producing_collector: collector_id,
-                        created_event_uid: validated.metadata.uid.clone(),
-                        first_observed_at: validated.time,
-                        last_confirmed_at: Utc::now(),
-                        source_lag_at_commit_s: lag_s,
-                        is_control_edge: esr_spec.is_control_edge,
-                        lineage_class: esr_spec.lineage_class,
-                        change_provenance_state: ChangeProvenanceState::ClickopsUnprovenanced,
-                        registry_version: self.contracts.esr.registry_version.clone(),
-                        owner_team: "unassigned".to_string(),
-                        usage_30d: 0,
-                        linked_ticket: None,
-                        linked_pr: None,
-                        speculative_gate_result: Some("NOT_EVALUATED_CLICKOPS".to_string()),
-                        risk_acceptance_expires_at: None,
-                        risk_acceptance_signers: vec![],
-                        is_canary: false,
-                        vendor_held_grant: false,
-                        properties: BTreeMap::new(),
-                        event_version: 1,
-                    };
-                    let deltas = self.graph.write().await.upsert_edge(derived_edge);
-                    let g = self.graph.read().await;
-                    raw_findings.extend(D1PathCreationDetector::evaluate_deltas(
-                        &g,
-                        &deltas,
-                        Some(&validated),
-                        tre_phase,
+        // Raw audit activity alone does not establish effective permissions.
+        // The signed hybrid projection resolves multi-kind changes independently.
+        let matches = self.contracts.esr.edges.iter().any(|spec| {
+            spec.creating_events.contains(&validated.activity_name)
+                || spec.removing_events.contains(&validated.activity_name)
+        });
+        if resolution
+            .repair_event
+            .as_ref()
+            .is_some_and(|e| e.operation == "QUARANTINE")
+        {
+            self.graph.write().await.quarantine("IDENTITY_CONFLICT");
+            raw_findings.push(D4IntegrityDetector::make_d4_finding(
+                &validated.metadata.source,
+                "IDENTITY_CONFLICT",
+                "Conflicting identity anchors".into(),
+            ));
+        } else if validated.is_mutating && matches {
+            let mut graph = self.graph.write().await;
+            match crate::grant::apply_change(&mut graph, &validated) {
+                Ok(deltas) => raw_findings.extend(D1PathCreationDetector::evaluate_deltas(
+                    &graph,
+                    &deltas,
+                    Some(&validated),
+                    tre_phase,
+                )),
+                Err(code) => {
+                    graph.quarantine(code);
+                    raw_findings.push(D4IntegrityDetector::make_d4_finding(
+                        &validated.metadata.source,
+                        code,
+                        "Grant requires reconciliation".into(),
                     ));
                 }
             }
@@ -406,7 +378,16 @@ impl IronGraphPipeline {
         edge: OpenGraphEdge,
         creating_event: Option<&OcsfEvent>,
     ) -> (Vec<ReachabilityDeltaEvent>, Vec<RawSituation>) {
-        let deltas = self.graph.write().await.upsert_edge(edge);
+        let mut guard = self.graph.write().await;
+        let fault = guard.admission_fault(&edge).map(|code| {
+            D4IntegrityDetector::make_d4_finding(
+                &edge.producing_collector,
+                code,
+                "CDC mutation quarantined".into(),
+            )
+        });
+        let deltas = guard.upsert_edge(edge);
+        drop(guard);
         let tre_phase = *self.current_tre_phase.read().await;
         let graph_guard = self.graph.read().await;
         let d1_findings = D1PathCreationDetector::evaluate_deltas(
@@ -420,7 +401,7 @@ impl IronGraphPipeline {
         let mut situations = Vec::new();
         {
             let mut cep = self.cep.write().await;
-            for f in d1_findings {
+            for f in d1_findings.into_iter().chain(fault) {
                 situations.push(cep.ingest_finding(f, tre_phase));
             }
         }

@@ -1,6 +1,10 @@
 [workspace]
+exclude = ["gatehouse"]
 resolver = "2"
 members = [
+    "crates/irongraph-wire",
+    "crates/irongraph-lineage",
+    "crates/irongraph-esr",
     "crates/irongraph-contracts",
     "crates/irongraph-telemetry",
     "crates/irongraph-graph",
@@ -20,6 +24,7 @@ license = "Apache-2.0"
 authors = ["IronGraph Engineering"]
 
 [workspace.dependencies]
+ring = "0.17"
 anyhow = "1.0.100"
 axum = { version = "0.7.9", default-features = false, features = ["http1", "tokio", "matched-path", "original-uri", "query", "tower-log", "tracing"] }
 base64 = "0.22.1"
@@ -54,3 +59,5 @@ irongraph-mcp = { path = "crates/irongraph-mcp" }
 irongraph-sglang = { path = "crates/irongraph-sglang" }
 irongraph-calibrator = { path = "crates/irongraph-calibrator" }
 irongraph-cedar = { path = "crates/irongraph-cedar" }
+irongraph-esr = { path = "crates/irongraph-esr" }
+irongraph-lineage = { path = "crates/irongraph-lineage" }
