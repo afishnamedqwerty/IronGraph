@@ -2,7 +2,18 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Mandatory OCSF v1.10.0 Event Classes (§1.2.2)
+/// Pinned official OCSF schema version (IronGraph v4 Defect 12 hygiene).
+pub const PINNED_OCSF_VERSION: &str = "1.9.0";
+
+/// Supported official OCSF schema versions accepted by IronGraph CI and normalizers.
+pub fn is_known_ocsf_version(version: &str) -> bool {
+    matches!(
+        version,
+        "1.9.0" | "1.8.0" | "1.7.0" | "1.6.0" | "1.5.0" | "1.4.0" | "1.3.0"
+    )
+}
+
+/// Mandatory OCSF v1.9.0 Event Classes (§1.2.2)
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum OcsfClassUid {

@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum NormalizationError {
-    #[error("Unsupported OCSF schema version '{0}', expected '1.10.0'")]
+    #[error("Unsupported OCSF schema version '{0}', expected '1.9.0'")]
     UnsupportedVersion(String),
     #[error("Unsupported OCSF class_uid '{0}'")]
     UnsupportedClassUid(u32),

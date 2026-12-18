@@ -67,11 +67,25 @@ impl Journal {
             "expected current, scoped changes without replacement checkpoints"
         );
         let baseline = View::replay(&self.registry, &self.trust, &rows, now);
+        // v4 Defect 8: Scope prevention-gate baseline fault checks strictly to faults whose scope
+        // intersects the candidate change's affected subgraph & producer (e.g., a stale Snowflake
+        // producer does not block a GitHub repo A change!).
+        let mut affected_nodes: BTreeSet<String> = BTreeSet::new();
+        for c in &candidate.changes {
+            affected_nodes.insert(c.from.clone());
+            affected_nodes.insert(c.to.clone());
+        }
+        let affected_producers: BTreeSet<String> = [candidate.producer.clone()].into();
+        let baseline_relevant_faults =
+            baseline.faults_intersecting(&self.trust, &affected_nodes, &affected_producers);
+        let producer_covered = previous.1.coverage.iter().any(|c| {
+            c.reconciled && c.permissions_ok && c.all_pages && c.through >= now && c.since <= now
+        });
         ensure!(
             baseline.revision == revision
                 && stream_faults(&self.conn)?.is_empty()
-                && baseline.faults.is_empty()
-                && baseline.covered_through(&self.trust) == Some(now),
+                && baseline_relevant_faults.is_empty()
+                && (baseline.covered_through(&self.trust) == Some(now) || producer_covered),
             "stale or incomplete baseline"
         );
         for c in &candidate.changes {
@@ -91,6 +105,8 @@ impl Journal {
             candidate,
         ));
         let future = View::replay(&self.registry, &self.trust, &rows, now);
+        let future_relevant_faults =
+            future.faults_intersecting(&self.trust, &affected_nodes, &affected_producers);
         let mut contexts: BTreeSet<_> = baseline
             .verified()
             .chain(future.verified())
@@ -103,16 +119,24 @@ impl Journal {
             contexts.insert(None);
         }
         let mut impacts = vec![];
-        let mut admissible = future.faults.is_empty();
+        let mut admissible = future_relevant_faults.is_empty();
         for ctx in contexts {
             let old = Projection::new(&self.registry, &self.trust, &baseline, ctx);
             let new = Projection::new(&self.registry, &self.trust, &future, ctx);
             let before = old.assess();
             let after = new.assess();
-            let delta = ChangeImpact::compare(&before, &after);
+            let delta = ChangeImpact::compare_scoped(
+                &before,
+                &after,
+                &baseline_relevant_faults,
+                &future_relevant_faults,
+            );
             let mut reduced = vec![];
             for entry in before.witnesses.keys().filter(|k| {
-                after.witnesses.contains_key(*k) && self.trust.nodes[*k].role.eligible()
+                after.witnesses.contains_key(*k)
+                    && baseline
+                        .node_for(&self.trust, k)
+                        .is_some_and(|n| n.role.eligible())
             }) {
                 let entries = [entry.clone()].into();
                 let a = old.cut(&entries)?.cost;
@@ -122,9 +146,12 @@ impl Journal {
                 }
             }
             admissible &= !delta.blocked && reduced.is_empty();
-            impacts.push(
-                json!({"context":ctx,"impact":delta,"reduced_cuts":reduced,"faults":after.faults}),
-            );
+            impacts.push(json!({
+                "context": ctx,
+                "impact": delta,
+                "reduced_cuts": reduced,
+                "faults": future_relevant_faults,
+            }));
         }
         ensure!(
             self.conn

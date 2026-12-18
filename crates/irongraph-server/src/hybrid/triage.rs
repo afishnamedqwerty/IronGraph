@@ -187,11 +187,11 @@ pub fn build_lineage_context(
         .iter()
         .filter(|f| f.change.kind == "CONTAINS_SECRET" && f.change.to == subject)
     {
-        let store = &trust.nodes[&f.change.from];
+        let vaulted = trust.nodes.get(&f.change.from).is_some_and(|n| n.vault);
         storage.push(json!({
             "store": session.register_node_alias(&f.change.from)?,
-            "store_class": if store.vault { "VAULT" } else { "NON_VAULT" },
-            "vaulted": store.vault,
+            "store_class": if vaulted { "VAULT" } else { "NON_VAULT" },
+            "vaulted": vaulted,
             "public": f.change.public,
             "first_observed_days": view.at.saturating_sub(f.change.valid_from).max(0) / 86400,
         }));
@@ -230,10 +230,10 @@ pub fn build_lineage_context(
         .iter()
         .find(|f| f.change.kind == "SPONSORED_BY" && f.change.from == subject)
     {
-        let sp = &trust.nodes[&f.change.to];
+        let terminated = trust.nodes.get(&f.change.to).is_some_and(|n| n.terminated);
         sponsor = json!({
             "node": session.register_node_alias(&f.change.to)?,
-            "employment_status": if sp.terminated { "TERMINATED" } else { "ACTIVE" },
+            "employment_status": if terminated { "TERMINATED" } else { "ACTIVE" },
         });
     }
 
@@ -697,7 +697,7 @@ pub async fn execute_v3_ooda(
     let current =
         graph.faults.is_empty() && (trust.expected.is_empty() || graph.covered_through == Some(at));
     let protected = !current
-        || trust.nodes[&req.subject].tier0
+        || trust.nodes.get(&req.subject).is_some_and(|n| n.tier0)
         || graph.standing.protected_dependencies.contains(&req.subject);
     let reach_status = if !current {
         "UNKNOWN_STALE"
@@ -708,8 +708,9 @@ pub async fn execute_v3_ooda(
     } else {
         "UNREACHABLE"
     };
-    let axis = trust.nodes[&req.subject]
-        .credential
+    let axis = view
+        .node_for(trust, &req.subject)
+        .and_then(|n| n.credential)
         .map(|c| format!("{c:?}"))
         .unwrap_or_else(|| "UNKNOWN".into());
     let collector_age = trust
@@ -850,7 +851,7 @@ fn format_v3_triage_connector(connector: SocSoarConnectorKind, rec: &V3TriageRec
         }),
         SocSoarConnectorKind::CrowdStrikeNextGenSiem => json!({
             "ocsf_class_uid": 2004,
-            "ocsf_version": "1.10.0",
+            "ocsf_version": irongraph_contracts::PINNED_OCSF_VERSION,
             "finding_info": {
                 "uid": rec.case_id,
                 "title": format!("IronGraph Hybrid {} ({})", rec.detector, rec.triage_class),

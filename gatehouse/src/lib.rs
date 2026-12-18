@@ -1,8 +1,10 @@
-//! Resource-side verifier for a single, non-renewable invocation.
+//! Resource-side verifier and Gatehouse v2 gateway for single, non-renewable invocations.
 //! Trust anchors and clock come from the receiver, never the caller.
+pub mod gateway;
 use anyhow::{ensure, Context, Result};
+pub use gateway::*;
 use ring::signature::{UnparsedPublicKey, ED25519};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,6 +13,93 @@ use std::{
 };
 
 pub use irongraph_wire::{hash, Authority, Containment, Key, Signed, Usage};
+
+/// Default Gatehouse v2 revision window (Fix 1 / Defect 11): accept concurrent tasks within
+/// `W = 50` revisions or `120 s` of the highest seen for `(tenant, audience, subject)`.
+pub const DEFAULT_REVISION_WINDOW_REVS: u64 = 50;
+pub const DEFAULT_REVISION_WINDOW_SECS: i64 = 120;
+/// Gatehouse v2 Fix 3: human approval grant validity ceiling (15 minutes = 900 s).
+pub const MAX_APPROVAL_GRANT_TTL_S: i64 = 900;
+
+/// Fix 2: Linearizable distributed nonce ledger trait keyed by `(tenant, audience, nonce)`.
+/// Production clusters plug etcd, Spanner, or DynamoDB conditional writes; SQLite remains for single-host.
+pub trait NonceLedger {
+    fn try_consume(
+        &mut self,
+        tenant: &str,
+        audience: &str,
+        nonce: Key,
+        expires: i64,
+        now: i64,
+    ) -> Result<()>;
+    fn prune_expired(&mut self, now: i64) -> Result<usize>;
+}
+
+/// Linearizable in-memory CAS nonce ledger for multi-replica cluster testing.
+#[derive(Default, Debug, Clone)]
+pub struct LinearizableMemoryNonceLedger {
+    consumed: BTreeMap<(String, String, Key), i64>,
+}
+
+impl NonceLedger for LinearizableMemoryNonceLedger {
+    fn try_consume(
+        &mut self,
+        tenant: &str,
+        audience: &str,
+        nonce: Key,
+        expires: i64,
+        now: i64,
+    ) -> Result<()> {
+        let cutoff = now.saturating_sub(300);
+        self.consumed.retain(|_, exp| *exp > cutoff);
+        let key = (tenant.to_string(), audience.to_string(), nonce);
+        ensure!(
+            !self.consumed.contains_key(&key),
+            "replay detected in distributed nonce ledger"
+        );
+        self.consumed.insert(key, expires);
+        Ok(())
+    }
+
+    fn prune_expired(&mut self, now: i64) -> Result<usize> {
+        let cutoff = now.saturating_sub(300);
+        let before = self.consumed.len();
+        self.consumed.retain(|_, exp| *exp > cutoff);
+        Ok(before.saturating_sub(self.consumed.len()))
+    }
+}
+
+/// Fix 3: Human approval grant decoupled from 60 s task execution (valid up to 15 min = 900 s),
+/// bound to exact `args_digest`, `target`, `tool`, `subject`, `tenant`, and `audience`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalGrant {
+    pub tenant: String,
+    pub audience: String,
+    pub subject: String,
+    pub tool: String,
+    pub target: String,
+    pub args_digest: Key,
+    pub issued: i64,
+    pub expires: i64,
+    pub signatures: Vec<(Key, Vec<u8>)>,
+}
+
+impl ApprovalGrant {
+    pub fn message(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            "gatehouse.approval_grant.v2",
+            &self.tenant,
+            &self.audience,
+            &self.subject,
+            &self.tool,
+            &self.target,
+            &self.args_digest,
+            self.issued,
+            self.expires,
+        ))?)
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +130,9 @@ pub struct Proof {
     pub issuer: Vec<u8>,
     pub sender: Vec<u8>,
     pub approvals: Vec<(Key, Vec<u8>)>,
+    /// Fix 3: Optional 15-min pre-signed human approval grant against which the 60 s task is minted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_grant: Option<ApprovalGrant>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -97,6 +189,8 @@ fn verify(key: &Key, data: &[u8], sig: &[u8]) -> bool {
 
 pub struct Receiver {
     db: Connection,
+    revision_window_revs: u64,
+    revision_window_secs: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -121,11 +215,50 @@ impl Receiver {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch("PRAGMA journal_mode=WAL;
         PRAGMA synchronous=FULL;
-        CREATE TABLE IF NOT EXISTS consumed(tenant TEXT,nonce BLOB,expires INTEGER,PRIMARY KEY(tenant,nonce));
-        CREATE TABLE IF NOT EXISTS graph_revisions(tenant TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS consumed(tenant TEXT,audience TEXT NOT NULL DEFAULT '',nonce BLOB,expires INTEGER,PRIMARY KEY(tenant,audience,nonce));
+        CREATE TABLE IF NOT EXISTS subject_revisions(tenant TEXT,audience TEXT,subject TEXT,max_revision INTEGER NOT NULL,max_issued INTEGER NOT NULL,revoked_at_revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(tenant,audience,subject));
         CREATE TABLE IF NOT EXISTS epochs(tenant TEXT PRIMARY KEY,epoch INTEGER);
         CREATE TABLE IF NOT EXISTS denied(tenant TEXT,scope TEXT,target TEXT,epoch INTEGER,PRIMARY KEY(tenant,scope,target));")?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            revision_window_revs: DEFAULT_REVISION_WINDOW_REVS,
+            revision_window_secs: DEFAULT_REVISION_WINDOW_SECS,
+        })
+    }
+
+    pub fn set_revision_window(&mut self, max_revs: u64, max_secs: i64) {
+        self.revision_window_revs = max_revs;
+        self.revision_window_secs = max_secs;
+    }
+
+    /// Pin a subject revocation to a specific graph revision: any task with
+    /// `task.graph_revision < rev` is rejected even if inside the revision window (Fix 1).
+    pub fn revoke_subject_at_revision(
+        &mut self,
+        tenant: &str,
+        audience: &str,
+        subject: &str,
+        revocation_revision: u64,
+    ) -> Result<()> {
+        ensure!(
+            revocation_revision > 0
+                && !tenant.is_empty()
+                && !audience.is_empty()
+                && !subject.is_empty(),
+            "invalid subject revocation revision"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO subject_revisions(tenant,audience,subject,max_revision,max_issued,revoked_at_revision)
+             VALUES(?,?,?,0,0,?)
+             ON CONFLICT(tenant,audience,subject) DO UPDATE SET
+               revoked_at_revision = MAX(subject_revisions.revoked_at_revision, excluded.revoked_at_revision)",
+            params![tenant, audience, subject, revocation_revision as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Prune consumed nonces whose expiry + 300s skew margin has passed to bound disk growth.
@@ -392,22 +525,56 @@ impl Receiver {
         );
         let protected = tool.tier0 || a.protected;
         if protected || tool.requires_approval {
-            let approval = t.message("approve")?;
-            let approvals = proof
-                .approvals
-                .iter()
-                .filter(|(key, sig)| {
-                    *key != policy.issuer
-                        && *key != policy.graph_key
-                        && *key != t.sender
-                        && policy.approvers.contains(key)
-                        && verify(key, &approval, sig)
-                })
-                .map(|(key, _)| *key)
-                .collect::<BTreeSet<_>>()
-                .len();
+            let need = if protected { 2 } else { 1 };
+            let approvals = if let Some(grant) = &proof.approval_grant {
+                // Fix 3: 15-min human approval grant bound to exact args_digest, target, tool, subject.
+                ensure!(
+                    grant.tenant == t.tenant
+                        && grant.audience == t.audience
+                        && grant.subject == t.subject
+                        && grant.tool == t.tool
+                        && grant.target == t.target
+                        && grant.args_digest == t.args_digest
+                        && grant.issued >= 0
+                        && grant.expires > grant.issued
+                        && grant.expires - grant.issued <= MAX_APPROVAL_GRANT_TTL_S
+                        && t.issued >= grant.issued
+                        && t.issued < grant.expires
+                        && now < grant.expires,
+                    "invalid or expired approval grant"
+                );
+                let msg = grant.message()?;
+                grant
+                    .signatures
+                    .iter()
+                    .filter(|(key, sig)| {
+                        *key != policy.issuer
+                            && *key != policy.graph_key
+                            && *key != t.sender
+                            && policy.approvers.contains(key)
+                            && verify(key, &msg, sig)
+                    })
+                    .map(|(key, _)| *key)
+                    .collect::<BTreeSet<_>>()
+                    .len()
+            } else {
+                let approval = t.message("approve")?;
+                proof
+                    .approvals
+                    .iter()
+                    .filter(|(key, sig)| {
+                        *key != policy.issuer
+                            && *key != policy.graph_key
+                            && *key != t.sender
+                            && policy.approvers.contains(key)
+                            && verify(key, &approval, sig)
+                    })
+                    .map(|(key, _)| *key)
+                    .collect::<BTreeSet<_>>()
+                    .len()
+            };
             ensure!(
-                t.expires - t.issued <= 60 && approvals >= if protected { 2 } else { 1 },
+                t.expires - t.issued <= 60 && approvals >= need,
                 "missing step-up"
             );
         }
@@ -422,9 +589,41 @@ impl Receiver {
             )? == 1,
             "policy rollback"
         );
-        ensure!(t.graph_revision>0 && tx.execute("INSERT INTO graph_revisions VALUES(?,?) ON CONFLICT(tenant)
-            DO UPDATE SET revision=excluded.revision WHERE excluded.revision>=graph_revisions.revision",
-            params![t.tenant,t.graph_revision])?==1,"graph revision rollback");
+        // Fix 1 (Defect 11): Revision window per (tenant, audience, subject), NOT a global ratchet!
+        // Reject below window OR whenever a subject revocation landed after the task's graph revision.
+        ensure!(t.graph_revision > 0, "invalid graph revision");
+        let existing: Option<(i64, i64, i64)> = tx
+            .query_row(
+                "SELECT max_revision, max_issued, revoked_at_revision FROM subject_revisions
+                 WHERE tenant=? AND audience=? AND subject=?",
+                params![t.tenant, t.audience, t.subject],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((max_rev, max_issued, revoked_rev)) = existing {
+            ensure!(
+                revoked_rev <= 0 || t.graph_revision >= revoked_rev as u64,
+                "revoked after task graph revision"
+            );
+            let within_revs =
+                t.graph_revision.saturating_add(self.revision_window_revs) >= max_rev as u64;
+            let within_time = max_issued.saturating_sub(t.issued) <= self.revision_window_secs;
+            ensure!(within_revs || within_time, "graph revision outside window");
+        }
+        tx.execute(
+            "INSERT INTO subject_revisions(tenant,audience,subject,max_revision,max_issued,revoked_at_revision)
+             VALUES(?,?,?,?,?,0)
+             ON CONFLICT(tenant,audience,subject) DO UPDATE SET
+               max_revision = MAX(subject_revisions.max_revision, excluded.max_revision),
+               max_issued = MAX(subject_revisions.max_issued, excluded.max_issued)",
+            params![
+                t.tenant,
+                t.audience,
+                t.subject,
+                t.graph_revision as i64,
+                t.issued
+            ],
+        )?;
         let blocked: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM denied WHERE tenant=? AND
             (scope='fleet' OR (scope='class' AND target=?) OR (scope='instance' AND target=?)))",
@@ -433,15 +632,45 @@ impl Receiver {
         )?;
         ensure!(!blocked, "suspended");
         tx.execute(
-            "DELETE FROM consumed WHERE tenant=? AND expires<=?",
-            params![t.tenant, now.saturating_sub(300)],
+            "DELETE FROM consumed WHERE tenant=? AND audience=? AND expires<=?",
+            params![t.tenant, t.audience, now.saturating_sub(300)],
         )?;
         tx.execute(
-            "INSERT INTO consumed VALUES(?,?,?)",
-            params![t.tenant, t.nonce, t.expires],
+            "INSERT INTO consumed(tenant,audience,nonce,expires) VALUES(?,?,?,?)",
+            params![t.tenant, t.audience, t.nonce, t.expires],
         )
         .context("replay or unavailable ledger")?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+impl NonceLedger for Receiver {
+    fn try_consume(
+        &mut self,
+        tenant: &str,
+        audience: &str,
+        nonce: Key,
+        expires: i64,
+        now: i64,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM consumed WHERE tenant=? AND audience=? AND expires<=?",
+            params![tenant, audience, now.saturating_sub(300)],
+        )?;
+        tx.execute(
+            "INSERT INTO consumed(tenant,audience,nonce,expires) VALUES(?,?,?,?)",
+            params![tenant, audience, nonce, expires],
+        )
+        .context("replay or unavailable ledger")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn prune_expired(&mut self, now: i64) -> Result<usize> {
+        Receiver::prune_expired(self, now)
     }
 }

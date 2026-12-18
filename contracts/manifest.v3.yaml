@@ -5,7 +5,7 @@ model_artifact: inkling-2-mini-secgraph-v3.0-shadow
 summarizer_artifact: secgraph-summarizer-v2.1.1
 calibrator_artifact: secgraph-bayesian-calibrator-2026.12.17
 tier1_model_coupled_contracts:
-  ocsf_schema: "1.10.0"
+  ocsf_schema: "1.9.0"
   esr_semantic: "3.0.0"
   payload_schema: "3.0.0"
   verdict_schema: "3.0.0"

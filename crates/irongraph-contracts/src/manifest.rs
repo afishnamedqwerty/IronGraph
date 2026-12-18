@@ -87,7 +87,14 @@ fn parse_semver(v: &str) -> Result<(u32, u32, u32), Gate0Error> {
 impl ContractManifest {
     pub fn load_yaml(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let raw = std::fs::read_to_string(path)?;
-        Ok(serde_yaml::from_str(&raw)?)
+        let manifest: Self = serde_yaml::from_str(&raw)?;
+        anyhow::ensure!(
+            crate::is_known_ocsf_version(&manifest.semantic_contracts.ocsf_schema),
+            "unknown OCSF schema version '{}' (pinned {})",
+            manifest.semantic_contracts.ocsf_schema,
+            crate::PINNED_OCSF_VERSION
+        );
+        Ok(manifest)
     }
 
     /// Gate 0 Admission Controller check comparing the model's training manifest against the production deployment manifest.
@@ -98,6 +105,18 @@ impl ContractManifest {
         training: &ContractManifest,
         production: &ContractManifest,
     ) -> Result<Gate0Decision, Gate0Error> {
+        if !crate::is_known_ocsf_version(&training.semantic_contracts.ocsf_schema) {
+            return Err(Gate0Error::InvalidSemver(format!(
+                "unknown OCSF version '{}'",
+                training.semantic_contracts.ocsf_schema
+            )));
+        }
+        if !crate::is_known_ocsf_version(&production.semantic_contracts.ocsf_schema) {
+            return Err(Gate0Error::InvalidSemver(format!(
+                "unknown OCSF version '{}'",
+                production.semantic_contracts.ocsf_schema
+            )));
+        }
         let pairs: [(&str, &str, &str); 11] = [
             (
                 "ocsf_schema",

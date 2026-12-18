@@ -54,7 +54,7 @@ impl SocSoarConnectorKind {
                     "Tier0Hops": reach.hops,
                     "CalibratorScoreBp": rec.calibration.calibrator_score_bp,
                     "CedarDecisions": rec.cedar_decisions,
-                    "RemediationPRs": rec.opened_remediations.iter().map(|r| &r.pr_url).collect::<Vec<_>>()
+                    "RemediationPRs": rec.opened_remediations.iter().filter_map(|r| r.pr_url.as_deref()).collect::<Vec<_>>()
                 }
             }),
             Self::GoogleSecOpsChronicle => json!({
@@ -76,7 +76,7 @@ impl SocSoarConnectorKind {
             }),
             Self::CrowdStrikeNextGenSiem => json!({
                 "ocsf_class_uid": 2004,
-                "ocsf_version": "1.10.0",
+                "ocsf_version": irongraph_contracts::PINNED_OCSF_VERSION,
                 "finding_info": {
                     "uid": rec.situation_uid,
                     "title": format!("IronGraph Dynamic Identity Path Alert: {}", triage),

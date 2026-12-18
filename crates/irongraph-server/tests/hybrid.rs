@@ -509,6 +509,7 @@ fn attested_task_to_verified_receipt_and_standing_fallback_denial() -> Result<()
                     reconciled: true,
                     all_pages: true,
                     permissions_ok: true,
+                    transcript_digest: None,
                 });
             }
         }
@@ -588,6 +589,7 @@ fn attested_task_to_verified_receipt_and_standing_fallback_denial() -> Result<()
     let proof = Proof {
         authority: auth,
         approvals: vec![],
+        approval_grant: None,
         issuer: issuer.sign(&task.message("issue")?).as_ref().to_vec(),
         sender: sender.sign(&task.message("invoke")?).as_ref().to_vec(),
         task,
@@ -787,6 +789,7 @@ async fn authenticated_service_and_delivery_reject_cross_tenant_and_stale_ack() 
             (hex::encode(Sha256::digest(&reader)), Role::Analyst),
         ]
         .into(),
+        groups: Default::default(),
     };
     let app = router(Service::new(j), access)?;
     for (token, scope, path, expected) in [
@@ -900,6 +903,7 @@ fn reviewed_fixture() -> (Trust, Vec<SignedPage>, Registry, [Ed25519KeyPair; 4])
                     permissions_ok: true,
                     all_pages: true,
                     reconciled: true,
+                    transcript_digest: None,
                 });
             }
         }
@@ -1229,6 +1233,7 @@ fn multi_producer_scoped_coverage_and_future_canary_isolation() -> Result<()> {
             reconciled: true,
             permissions_ok: true,
             all_pages: true,
+            transcript_digest: None,
         }],
         changes: if include_change {
             vec![Change {
@@ -1246,6 +1251,11 @@ fn multi_producer_scoped_coverage_and_future_canary_isolation() -> Result<()> {
                 public: false,
                 tainted: false,
                 cost: Some(1),
+                source_revision: None,
+                guard: None,
+                mint_rate_per_hour: None,
+                mint_rate_budget: None,
+                conjunctive_group: None,
             }]
         } else {
             vec![]
@@ -1424,6 +1434,7 @@ fn tier0_effective_dependency_separated_from_reachability_and_upgraded_d6_d8() -
                     reconciled: true,
                     permissions_ok: true,
                     all_pages: true,
+                    transcript_digest: None,
                 });
             }
         }
@@ -1472,6 +1483,11 @@ fn tier0_effective_dependency_separated_from_reachability_and_upgraded_d6_d8() -
         public: false,
         tainted: false,
         cost: Some(1),
+        source_revision: None,
+        guard: None,
+        mint_rate_per_hour: None,
+        mint_rate_budget: None,
+        conjunctive_group: None,
     };
     let page = Page {
         tenant: "t0-dep".into(),
@@ -1666,6 +1682,7 @@ async fn connected_v3_reasoning_sglang_ledger_connectors_and_gatehouse_http() ->
             (hex::encode(Sha256::digest(&analyst_tok)), Role::Analyst),
         ]
         .into(),
+        groups: Default::default(),
     };
     let svc = Service::with_sglang(
         j,

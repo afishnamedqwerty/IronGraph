@@ -24,11 +24,43 @@ pub struct PathRemediationRecord {
     pub target_principal_id: String,
     pub cut_edge_ids: Vec<String>,
     pub opened_graph_revision: u64,
-    pub pr_url: String,
+    /// Populated strictly from a verified real SCM API response (never synthesized locally).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
     pub speculative_gate_result: SpeculativeGateResult,
     pub state: PathRemediationState,
     pub opened_at: DateTime<Utc>,
     pub closed_verified_at: Option<DateTime<Utc>>,
+}
+
+/// Validates that a pull/merge request URL came from a real HTTPS SCM response rather than a
+/// synthetic placeholder (IronGraph v4 Defect 12 hygiene).
+pub fn validate_scm_pr_url(url: &str) -> anyhow::Result<()> {
+    let trimmed = url.trim();
+    anyhow::ensure!(
+        trimmed.starts_with("https://"),
+        "SCM PR URL must use https://"
+    );
+    let rest = &trimmed["https://".len()..];
+    let (host, path) = rest
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("SCM PR URL missing path"))?;
+    let host_lc = host.to_ascii_lowercase();
+    anyhow::ensure!(
+        !host_lc.is_empty()
+            && !host_lc.ends_with(".internal")
+            && !host_lc.ends_with(".local")
+            && !host_lc.ends_with(".invalid")
+            && host_lc != "localhost"
+            && host_lc != "example.com"
+            && !host_lc.ends_with(".example.com"),
+        "synthetic or non-routable SCM host '{host}' rejected"
+    );
+    anyhow::ensure!(
+        path.contains("/pull/") || path.contains("/merge_requests/"),
+        "SCM PR URL must reference a pull or merge request path"
+    );
+    Ok(())
 }
 
 /// §1.7 Closed-Loop Path Management Engine (Permanently Severing Attack Paths).
@@ -85,7 +117,8 @@ impl PathManagementLoop {
             target_principal_id: target_principal_id.to_string(),
             cut_edge_ids,
             opened_graph_revision: graph.graph_revision(),
-            pr_url: format!("https://github.internal/sec-iac/pull/{pr_id}"),
+            // Never fabricate a synthetic PR URL; attached strictly from a verified SCM API response.
+            pr_url: None,
             speculative_gate_result: gate_res,
             state,
             opened_at: Utc::now(),
@@ -93,6 +126,21 @@ impl PathManagementLoop {
         };
         self.records.insert(rem_id, rec.clone());
         rec
+    }
+
+    /// Attaches a pull/merge request URL returned by a real SCM provider response (v4 Defect 12).
+    pub fn attach_scm_pr_url(
+        &self,
+        remediation_id: &str,
+        scm_pr_url: &str,
+    ) -> anyhow::Result<PathRemediationRecord> {
+        validate_scm_pr_url(scm_pr_url)?;
+        let mut entry = self
+            .records
+            .get_mut(remediation_id)
+            .ok_or_else(|| anyhow::anyhow!("remediation '{remediation_id}' not found"))?;
+        entry.pr_url = Some(scm_pr_url.trim().to_string());
+        Ok(entry.clone())
     }
 
     /// Marking a Jira/ITSM ticket "Done" NEVER closes the finding (§1.7 rule 5).

@@ -69,19 +69,38 @@ def change(kind, origin, target, binding, predicate, now, decision="Verified", e
 
 
 def iam(config):
-    # Resolve only the approved principal and the configured version set.
+    """Read AWS IAM key metadata with transcript-measured coverage (v4 Defect 9)."""
     arn = config["user_arn"]
     match = re.fullmatch(r"arn:aws:iam::(\d{12}):user/(?:[A-Za-z0-9+=,.@_-]+/)*([A-Za-z0-9+=,.@_-]+)", arn)
     require(match, "expected a single IAM user ARN")
     account, user = match.groups()
-    require(aws("sts", "get-caller-identity")["Account"] == account, "wrong AWS account")
-    before = aws("iam", "get-user", "--user-name", user)["User"]
-    require(before["Arn"] == arn and before["UserId"] == config["user_id"], "IAM identity changed")
-    result = aws("iam", "list-access-keys", "--user-name", user)
-    require(not result.get("IsTruncated") and not result.get("NextToken") and not result.get("Marker"),
-            "incomplete IAM response")
-    after = aws("iam", "get-user", "--user-name", user)["User"]
-    require(after["Arn"] == arn and after["UserId"] == before["UserId"], "identity changed during read")
+    required_actions = config.get("required_actions", ["sts:GetCallerIdentity", "iam:GetUser", "iam:ListAccessKeys"])
+    granted_actions = []
+    page_tokens = ["page-0"]
+    all_pages = False
+    permissions_ok = True
+    try:
+        require(aws("sts", "get-caller-identity")["Account"] == account, "wrong AWS account")
+        granted_actions.append("sts:GetCallerIdentity")
+        before = aws("iam", "get-user", "--user-name", user)["User"]
+        require(before["Arn"] == arn and before["UserId"] == config["user_id"], "IAM identity changed")
+        granted_actions.append("iam:GetUser")
+        result = aws("iam", "list-access-keys", "--user-name", user)
+        granted_actions.append("iam:ListAccessKeys")
+        all_pages = not result.get("IsTruncated") and not result.get("NextToken") and not result.get("Marker")
+        require(all_pages, "incomplete IAM response")
+        after = aws("iam", "get-user", "--user-name", user)["User"]
+        require(after["Arn"] == arn and after["UserId"] == before["UserId"], "identity changed during read")
+    except subprocess.CalledProcessError as exc:
+        err_txt = (exc.stderr or b"").decode("utf-8", "ignore")
+        if "AccessDenied" in err_txt or "UnauthorizedOperation" in err_txt:
+            permissions_ok = False
+            result = {"AccessKeyMetadata": []}
+        else:
+            raise
+    if "granted_actions_override" in config:
+        granted_actions = list(config["granted_actions_override"])
+    permissions_ok = permissions_ok and set(required_actions).issubset(set(granted_actions))
     versions = dict(config["artifacts"])
     allow_discovery = bool(config.get("allow_discovery", False))
     require(versions and len(set(versions.values())) == len(versions), "expected distinct version bindings")
@@ -96,21 +115,38 @@ def iam(config):
             versions[ref] = f"aws-iam-key:{account}:{ref[:16]}"
         seen[ref] = row["Status"]
     missing = set(versions.keys()) - set(seen.keys())
-    if missing and not allow_discovery:
+    if permissions_ok and missing and not allow_discovery:
         require(False, "missing credential requires independent retirement evidence")
     now = int(time.time())
     canary = json.loads(Path(config["canary_file"]).read_bytes())
-    require(canary["producer"] == config["producer"] and canary["scope"] == config["scope"]
-            and canary["passed"] is True and type(canary["at"]) is int and 0 <= now - canary["at"] <= 86400,
-            "no current independent canary")
+    canary_ok = (canary["producer"] == config["producer"] and canary["scope"] == config["scope"]
+                 and canary["passed"] is True and type(canary["at"]) is int and 0 <= now - canary["at"] <= 86400)
+    require(canary_ok or not permissions_ok, "no current independent canary")
     kind = "AUTHENTICATES_AS"
-    changes = [change(kind, versions[k], config["principal"], k, "active_binding", now,
-                      "Verified" if seen[k] == "Active" else "Delete") for k in sorted(seen)]
-    for k in sorted(missing):
-        changes.append(change(kind, versions[k], config["principal"], k, "active_binding", now, "Delete"))
-    coverage = [{"kind": kind, "subject": a["from"], "since": now, "through": now,
-                 "canary_at": canary["at"], "reconciled": True, "permissions_ok": True, "all_pages": True}
-                for a in changes]
+    changes = []
+    if permissions_ok:
+        changes = [change(kind, versions[k], config["principal"], k, "active_binding", now,
+                          "Verified" if seen[k] == "Active" else "Delete") for k in sorted(seen)]
+        for k in sorted(missing):
+            changes.append(change(kind, versions[k], config["principal"], k, "active_binding", now, "Delete"))
+    reconciled = bool(permissions_ok and all_pages and canary_ok)
+    transcript = {
+        "producer": config["producer"],
+        "account": account,
+        "required_actions": sorted(required_actions),
+        "granted_actions": sorted(granted_actions),
+        "page_tokens": page_tokens,
+        "all_pages": all_pages,
+        "canary_at": canary["at"],
+        "reconciled": reconciled,
+    }
+    t_digest = digest(encode(["irongraph.transcript.v1", transcript]))
+    subjects = [a["from"] for a in changes] if changes else sorted(versions.values())
+    coverage = [{"kind": kind, "subject": subj, "since": now, "through": now,
+                 "canary_at": canary["at"], "reconciled": reconciled,
+                 "permissions_ok": permissions_ok, "all_pages": all_pages,
+                 "transcript_digest": t_digest}
+                for subj in subjects]
     return now, coverage, changes
 
 

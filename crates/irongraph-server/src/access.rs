@@ -11,12 +11,21 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-#[derive(Debug, Deserialize, PartialEq, Clone, Copy)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Ingest,
     Analyst,
     Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticatedPrincipal {
+    /// Stable principal identity derived from verified transport credentials (SHA-256 token digest).
+    pub principal_id: String,
+    pub role: Role,
+    /// Role group used for two-person separation (e.g., calibration review across distinct groups).
+    pub group: String,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +34,9 @@ pub struct Access {
     pub tenant: String,
     /// Lowercase SHA-256 of independent high-entropy bearer secrets.
     pub principals: BTreeMap<String, Role>,
+    /// Optional explicit role-group mapping keyed by token SHA-256 digest (v4 Defect 5).
+    #[serde(default)]
+    pub groups: BTreeMap<String, String>,
 }
 impl Access {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
@@ -64,12 +76,7 @@ fn required(path: &str) -> Role {
         return Role::Analyst;
     }
     match path {
-        "/v3/pages"
-        | "/v3/usage"
-        | "/v1/telemetry/raw"
-        | "/v1/graph/node"
-        | "/v1/graph/edge"
-        | "/v1/graph/edge/delete" => Role::Ingest,
+        "/v3/pages" | "/v3/usage" | "/v1/telemetry/raw" => Role::Ingest,
         "/v3/triage"
         | "/v1/cedar/rollout-mode"
         | "/v1/triage/situation"
@@ -85,6 +92,8 @@ fn required(path: &str) -> Role {
         | "/v3/ledger"
         | "/v3/connectors/format"
         | "/v3/cases"
+        | "/v3/dark-identities"
+        | "/v3/maturity"
         | "/v1/graph/speculative-gate"
         | "/v1/detectors/d4/audit"
         | "/v1/detectors/d5/snapshot"
@@ -99,7 +108,7 @@ fn required(path: &str) -> Role {
 }
 async fn authorize(
     State(config): State<Option<Arc<Access>>>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let path = req.uri().path();
@@ -114,10 +123,8 @@ async fn authorize(
         else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        let Some(role) = cfg
-            .principals
-            .get(&hex::encode(Sha256::digest(token.as_bytes())))
-        else {
+        let digest_hex = hex::encode(Sha256::digest(token.as_bytes()));
+        let Some(role) = cfg.principals.get(&digest_hex) else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
         if (*role != need && *role != Role::Admin)
@@ -128,6 +135,21 @@ async fn authorize(
         {
             return StatusCode::FORBIDDEN.into_response();
         }
+        let default_group = match role {
+            Role::Admin => "admin",
+            Role::Analyst => "analyst",
+            Role::Ingest => "ingest",
+        };
+        let group = cfg
+            .groups
+            .get(&digest_hex)
+            .cloned()
+            .unwrap_or_else(|| default_group.to_string());
+        req.extensions_mut().insert(AuthenticatedPrincipal {
+            principal_id: format!("principal:{digest_hex}"),
+            role: *role,
+            group,
+        });
     } else if need == Role::Admin {
         return StatusCode::FORBIDDEN.into_response();
     }

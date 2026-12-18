@@ -231,7 +231,7 @@ impl D4IntegrityDetector {
             activity_name: format!("pipeline.integrity.{}", fault_code.to_lowercase()),
             time: now,
             metadata: OcsfMetadata {
-                version: "1.10.0".to_string(),
+                version: irongraph_contracts::PINNED_OCSF_VERSION.to_string(),
                 uid,
                 source: source.to_string(),
                 source_account_id: None,

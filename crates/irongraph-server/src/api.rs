@@ -1,6 +1,6 @@
-use crate::{IronGraphPipeline, SocSoarConnectorKind};
+use crate::{access::AuthenticatedPrincipal, IronGraphPipeline, SocSoarConnectorKind};
 use axum::{
-    extract::{Path as AxumPath, State},
+    extract::{Extension, Path as AxumPath, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -10,9 +10,9 @@ use irongraph_cedar::{
     AutonomyRolloutMode, CedarPolicySymbolicVerifier, Fido2QuorumAttestation,
     PresignedTier0Playbook,
 };
-use irongraph_contracts::{ApmContext, OcsfEvent, TriageClass};
+use irongraph_contracts::{ApmContext, TriageClass};
 use irongraph_detectors::RawSituation;
-use irongraph_graph::{OpenGraphEdge, OpenGraphNode, SpeculativePlanDiff};
+use irongraph_graph::SpeculativePlanDiff;
 use irongraph_telemetry::RawVendorEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -37,17 +37,6 @@ pub struct IngestRawRequest {
     pub raw: RawVendorEvent,
     #[serde(default)]
     pub apm: ApmContext,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CdcEdgeRequest {
-    pub edge: OpenGraphEdge,
-    pub creating_event: Option<OcsfEvent>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DeleteEdgeRequest {
-    pub edge_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -105,13 +94,12 @@ pub struct FormatConnectorRequest {
 }
 
 pub fn build_router(pipeline: Arc<IronGraphPipeline>) -> Router {
+    // v4 Data-Plane Integrity rule: NO HTTP route may mutate graph state directly.
+    // All graph mutations enter strictly as signed pages through the /v3/pages admission function.
     Router::new()
         .route("/health", get(health_handler))
         .route("/ready", get(ready_handler))
         .route("/v1/telemetry/raw", post(ingest_raw_handler))
-        .route("/v1/graph/node", post(cdc_node_handler))
-        .route("/v1/graph/edge", post(cdc_edge_handler))
-        .route("/v1/graph/edge/delete", post(cdc_delete_edge_handler))
         .route("/v1/graph/speculative-gate", post(speculative_gate_handler))
         .route("/v1/detectors/d4/audit", post(d4_audit_handler))
         .route("/v1/detectors/d5/snapshot", post(d5_snapshot_handler))
@@ -257,59 +245,6 @@ async fn ingest_raw_handler(State(p): State<Arc<IronGraphPipeline>>, body: Strin
     }
 }
 
-async fn cdc_node_handler(State(p): State<Arc<IronGraphPipeline>>, body: String) -> Response {
-    let node: OpenGraphNode = match parse_body(&body) {
-        Ok(v) => v,
-        Err(r) => return *r,
-    };
-    let d1_situations = p.cdc_upsert_node(node).await;
-    json_resp(
-        StatusCode::OK,
-        &json!({ "status": "committed", "d1_situations": d1_situations }),
-    )
-}
-
-async fn cdc_edge_handler(State(p): State<Arc<IronGraphPipeline>>, body: String) -> Response {
-    let req: CdcEdgeRequest = match parse_body(&body) {
-        Ok(v) => v,
-        Err(r) => return *r,
-    };
-    let fault = p.graph.read().await.admission_fault(&req.edge);
-    let (deltas, situations) = p
-        .cdc_upsert_edge(req.edge, req.creating_event.as_ref())
-        .await;
-    json_resp(
-        if fault.is_some() {
-            StatusCode::UNPROCESSABLE_ENTITY
-        } else {
-            StatusCode::OK
-        },
-        &json!({
-            "admission_fault": fault,
-            "reachability_deltas": deltas,
-            "d1_situations": situations
-        }),
-    )
-}
-
-async fn cdc_delete_edge_handler(
-    State(p): State<Arc<IronGraphPipeline>>,
-    body: String,
-) -> Response {
-    let req: DeleteEdgeRequest = match parse_body(&body) {
-        Ok(v) => v,
-        Err(r) => return *r,
-    };
-    let (deltas, closed) = p.cdc_delete_edge(&req.edge_id).await;
-    json_resp(
-        StatusCode::OK,
-        &json!({
-            "reachability_deltas": deltas,
-            "cdc_closed_remediations": closed
-        }),
-    )
-}
-
 async fn speculative_gate_handler(
     State(p): State<Arc<IronGraphPipeline>>,
     body: String,
@@ -387,13 +322,20 @@ async fn list_remediations_handler(State(p): State<Arc<IronGraphPipeline>>) -> R
 
 async fn submit_feedback_handler(
     State(p): State<Arc<IronGraphPipeline>>,
+    principal: Option<Extension<AuthenticatedPrincipal>>,
     body: String,
 ) -> Response {
+    let Some(Extension(auth)) = principal else {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            &json!({ "error": "authenticated principal required for feedback submission" }),
+        );
+    };
     let req: SubmitFeedbackRequest = match parse_body(&body) {
         Ok(v) => v,
         Err(r) => return *r,
     };
-    let rec = p.flywheel.write().await.submit_primary(
+    let rec = p.flywheel.write().await.submit_primary_authenticated(
         req.situation_uid,
         req.trigger_key,
         req.pooled_log_odds,
@@ -401,6 +343,8 @@ async fn submit_feedback_handler(
         req.model_matched_ground_truth,
         req.is_random_auto_close_audit,
         req.primary_analyst_id,
+        auth.principal_id,
+        auth.group,
         req.missed_evidence_uids,
     );
     json_resp(StatusCode::OK, &rec)
@@ -408,20 +352,28 @@ async fn submit_feedback_handler(
 
 async fn confirm_feedback_handler(
     State(p): State<Arc<IronGraphPipeline>>,
+    principal: Option<Extension<AuthenticatedPrincipal>>,
     body: String,
 ) -> Response {
+    let Some(Extension(auth)) = principal else {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            &json!({ "error": "authenticated principal required for feedback confirmation" }),
+        );
+    };
     let req: ConfirmFeedbackRequest = match parse_body(&body) {
         Ok(v) => v,
         Err(r) => return *r,
     };
-    match p
-        .flywheel
-        .write()
-        .await
-        .confirm_secondary(&req.feedback_id, &req.second_analyst_id)
-    {
+    match p.flywheel.write().await.confirm_secondary_authenticated(
+        &req.feedback_id,
+        &req.second_analyst_id,
+        &auth.principal_id,
+        &auth.group,
+        true,
+    ) {
         Ok(rec) => json_resp(StatusCode::OK, &rec),
-        Err(e) => json_resp(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
+        Err(e) => json_resp(StatusCode::FORBIDDEN, &json!({ "error": e.to_string() })),
     }
 }
 

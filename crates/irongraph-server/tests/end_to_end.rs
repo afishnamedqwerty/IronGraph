@@ -381,7 +381,7 @@ fn test_d2_shared_hub_fanout_protection_and_d3_tre_gating() {
         activity_name: "github.git.push.workflow".to_string(),
         time: t0,
         metadata: OcsfMetadata {
-            version: "1.10.0".to_string(),
+            version: irongraph_contracts::PINNED_OCSF_VERSION.to_string(),
             uid: "evt_step1".to_string(),
             source: "github_enterprise".to_string(),
             source_account_id: None,
@@ -587,7 +587,7 @@ async fn test_full_end_to_end_pipeline_with_self_hosted_sglang_and_cdc_closure()
         activity_name: "google_workspace.gmail.messages.list_bulk".to_string(),
         time: now,
         metadata: OcsfMetadata {
-            version: "1.10.0".to_string(),
+            version: irongraph_contracts::PINNED_OCSF_VERSION.to_string(),
             uid: "evt_bulk_mail_001".to_string(),
             source: "google_workspace".to_string(),
             source_account_id: None,
@@ -890,7 +890,7 @@ async fn test_d4_stale_unknown_lock_beyond_horizon_and_prompt_injection_anti_dos
         activity_name: "web.http.get".to_string(),
         time: now,
         metadata: OcsfMetadata {
-            version: "1.10.0".to_string(),
+            version: irongraph_contracts::PINNED_OCSF_VERSION.to_string(),
             uid: "evt_leaf_ua".to_string(),
             source: "okta".to_string(),
             source_account_id: None,
@@ -1075,7 +1075,7 @@ async fn test_p0_regressions_wrong_principal_cedar_ast_differential_and_durable_
         activity_name: "oauth.grant.created".to_string(),
         time: now,
         metadata: OcsfMetadata {
-            version: "1.10.0".to_string(),
+            version: irongraph_contracts::PINNED_OCSF_VERSION.to_string(),
             uid: "evt_admin_grant_u".to_string(),
             source: "okta".to_string(),
             source_account_id: Some("org1".to_string()),

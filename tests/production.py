@@ -175,6 +175,12 @@ def adapters(root, collector):
     shadow_cfg = dict(config, allow_unregistered=True, export_file=str(doc(root / "shadow_events", shadow_export)), instances={})
     _, _, schanges = p.agent(shadow_cfg)
     assert schanges[0]["from"].startswith("unregistered:endpoint:")
+    # v4 Defect 9: stripping iam:ListAccessKeys (AccessDenied) produces permissions_ok=False (ADVISORY) + transcript_digest
+    denied = subprocess.CalledProcessError(254, ["aws"], stderr=b"An error occurred (AccessDenied) when calling ListAccessKeys")
+    with patch.object(p, "aws", side_effect=[{"Account": "123456789012"}, user, denied]):
+        _, scov, schgs = p.iam(config)
+    assert not schgs and scov and scov[0]["permissions_ok"] is False and scov[0]["reconciled"] is False
+    assert len(scov[0]["transcript_digest"]) == 64
 
 
 def exercise(root):

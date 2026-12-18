@@ -255,6 +255,11 @@ impl Batch {
                 public,
                 tainted: false,
                 cost: None,
+                source_revision: None,
+                guard: None,
+                mint_rate_per_hour: None,
+                mint_rate_budget: None,
+                conjunctive_group: None,
             });
         }
         let page = Page {

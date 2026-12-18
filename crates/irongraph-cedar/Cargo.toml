@@ -19,3 +19,8 @@ thiserror.workspace = true
 uuid.workspace = true
 
 cedar-policy = { version = "=4.16.0", default-features = false }
+
+[dev-dependencies]
+irongraph-esr.workspace = true
+irongraph-lineage.workspace = true
+ring.workspace = true

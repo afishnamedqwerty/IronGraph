@@ -1,9 +1,9 @@
 //! Immutable, context-specific projection. No path can mix invocation grants.
 mod posture;
-use crate::DinicMinCut;
+use crate::{DinicMinCut, GraphMutation, IncrementalEdge, IncrementalGraphEngine, ThreeCutsReport};
 use anyhow::{ensure, Context, Result};
 use irongraph_esr::{Registry, Role};
-use irongraph_lineage::{Fact, Trust, View};
+use irongraph_lineage::{DarkIdentityCase, Fact, GuardVerdict, Trust, View};
 pub use posture::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -21,6 +21,10 @@ pub struct Exposure {
     pub unknown: usize,
     pub lower_bp: Option<usize>,
     pub upper_bp: Option<usize>,
+    /// v4 Defect 3: exact basis points only when `unknown == 0` and `eligible > 0`; `None` (JSON `null`) with a reason otherwise, never 0.0.
+    pub exact_bp: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct Cut {
@@ -39,6 +43,12 @@ pub struct Assessment {
     pub covered_through: Option<i64>,
     pub migration: MigrationDelta,
     pub faults: BTreeSet<String>,
+    /// v4 Defect 6: dark identities discovered in this view, scored immediately by Tier-0 reach.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dark_identities: BTreeMap<String, DarkIdentityCase>,
+    /// v4 Defect 3: nodes degraded by active scoped faults (nodes outside this set keep exact status).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub degraded_nodes: BTreeSet<String>,
 }
 pub struct Projection<'a> {
     registry: &'a Registry,
@@ -96,8 +106,11 @@ impl<'a> Projection<'a> {
                 None => continue,
             };
             if c.kind == "AUTHENTICATES_AS"
-                && self.trust.nodes[&c.from]
-                    .expires_at
+                && self
+                    .trust
+                    .nodes
+                    .get(&c.from)
+                    .and_then(|n| n.expires_at)
                     .is_some_and(|t| t <= self.view.at)
             {
                 continue;
@@ -227,13 +240,23 @@ impl<'a> Projection<'a> {
                     }
                 }
             }
+            let mut unassigned_nodes: BTreeSet<String> = BTreeSet::new();
             for (k, assigned) in covered_kinds {
                 let rule = self.registry.rule(k).unwrap();
                 for (id, node) in &self.trust.nodes {
-                    if rule.from.accepts(node.role) && !assigned.contains(id.as_str()) {
+                    if !node.tier0
+                        && rule.from.accepts(node.role)
+                        && !assigned.contains(id.as_str())
+                    {
                         faults.insert(format!("COVERAGE:UNASSIGNED:{k}"));
-                        break;
+                        unassigned_nodes.insert(id.clone());
                     }
+                }
+            }
+            if !unassigned_nodes.is_empty() {
+                // Only unassigned nodes are degraded; covered healthy nodes keep exact status.
+                for id in unassigned_nodes {
+                    faults.insert(format!("COVERAGE:UNASSIGNED_SUBJECT:{id}"));
                 }
             }
         } else {
@@ -244,7 +267,8 @@ impl<'a> Projection<'a> {
                         continue;
                     }
                     for (id, node) in &self.trust.nodes {
-                        if rule.from.accepts(node.role)
+                        if !node.tier0
+                            && rule.from.accepts(node.role)
                             && !self
                                 .view
                                 .complete(self.trust, id, k, self.view.at, self.view.at)
@@ -256,6 +280,34 @@ impl<'a> Projection<'a> {
                 }
             }
         }
+        let mut degraded_nodes = self.view.degraded_nodes(self.trust);
+        if faults.contains("NO_TIER0_INVENTORY") || faults.contains("CONTEXT_REQUIRED") {
+            degraded_nodes.extend(self.trust.nodes.keys().cloned());
+            degraded_nodes.extend(self.view.dark_identities.keys().cloned());
+        } else {
+            for f in &faults {
+                if let Some(sub) = f.strip_prefix("COVERAGE:UNASSIGNED_SUBJECT:") {
+                    degraded_nodes.insert(sub.to_string());
+                } else if f.starts_with("COVERAGE:UNASSIGNED:") {
+                    // Handled per-subject via COVERAGE:UNASSIGNED_SUBJECT above.
+                } else if let Some(rest) = f.strip_prefix("COVERAGE:") {
+                    if let Some((prod, _kind)) = rest.split_once(':') {
+                        if let Some(exp) = self.trust.expected.get(prod) {
+                            for subs in exp.required.values() {
+                                degraded_nodes.extend(subs.iter().cloned());
+                            }
+                        } else {
+                            degraded_nodes.extend(self.trust.nodes.keys().cloned());
+                        }
+                    }
+                }
+            }
+        }
+        // Score discovered dark identities immediately by Tier-0 reach (opens P1 at OBSERVED!).
+        let mut dark_identities = self.view.dark_identities.clone();
+        for (dark_id, case) in &mut dark_identities {
+            case.set_tier0_reach(witnesses.contains_key(dark_id));
+        }
         let mut eligible = 0;
         let mut reached = 0;
         let mut unknown = 0;
@@ -266,19 +318,46 @@ impl<'a> Projection<'a> {
             eligible += 1;
             if witnesses.contains_key(id) {
                 reached += 1
-            } else if possible.contains(id) || !faults.is_empty() {
+            } else if possible.contains(id) || degraded_nodes.contains(id) {
+                unknown += 1
+            }
+        }
+        for (id, case) in &dark_identities {
+            if !case.eligible {
+                continue;
+            }
+            eligible += 1;
+            if witnesses.contains_key(id) {
+                reached += 1
+            } else if possible.contains(id) || degraded_nodes.contains(id) {
                 unknown += 1
             }
         }
         let bp = |count: usize| (count * 10000).checked_div(eligible);
+        let exact_bp = if unknown == 0 && eligible > 0 {
+            bp(reached)
+        } else {
+            None
+        };
+        let unknown_reason = if exact_bp.is_some() {
+            None
+        } else if eligible == 0 {
+            Some("NO_ELIGIBLE_PRINCIPALS".to_string())
+        } else if !faults.is_empty() {
+            Some(faults.iter().cloned().collect::<Vec<_>>().join(","))
+        } else {
+            Some("POSSIBLE_UNCERTAIN_PATHS".to_string())
+        };
         let exposure = Exposure {
             eligible,
             confirmed: reached,
             unknown,
             lower_bp: bp(reached),
             upper_bp: bp(reached + unknown),
+            exact_bp,
+            unknown_reason,
         };
-        let tre_a = self.agent_exposure(&witnesses, &possible, &faults);
+        let tre_a = self.agent_exposure(&witnesses, &possible, &faults, &degraded_nodes);
         let standing = self.standing(&possible);
         let migration = self.migration(&witnesses);
         Assessment {
@@ -292,6 +371,8 @@ impl<'a> Projection<'a> {
             impacts,
             exposure,
             faults,
+            dark_identities,
+            degraded_nodes,
         }
     }
 
@@ -353,6 +434,73 @@ impl<'a> Projection<'a> {
             actions.insert(e, rule.remedy.clone().context("immutable cut")?);
         }
         Ok(Cut { cost, actions })
+    }
+
+    /// v4 Defect 7: Meaningful Costed Cuts (cheapest edge cut, cheapest node cut, zero-legit-disruption cut).
+    /// Edge capacity = registry base effort + operational impact from observed `CONSUMED_BY` traffic;
+    /// producer-supplied `cost` is strictly ignored.
+    pub fn costed_cuts(
+        &self,
+        entries: &BTreeSet<String>,
+        observed_legit_override: &BTreeMap<String, u64>,
+        legit_impact_weight: u64,
+    ) -> Result<ThreeCutsReport> {
+        let sinks: BTreeSet<String> = self
+            .trust
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.tier0)
+            .map(|(id, _)| id.clone())
+            .collect();
+        // Count observed legitimate `CONSUMED_BY` usages per source/artifact in this view.
+        let mut legit_by_node: BTreeMap<String, u64> = BTreeMap::new();
+        for f in self.active.values() {
+            if f.change.kind == "CONSUMED_BY" {
+                *legit_by_node.entry(f.change.from.clone()).or_default() += 1;
+                *legit_by_node.entry(f.change.to.clone()).or_default() += 1;
+            }
+        }
+        let mut engine = IncrementalGraphEngine::new(sinks);
+        let mut muts = Vec::new();
+        for f in self.active.values() {
+            if self.excluded.contains(&f.id) {
+                continue;
+            }
+            let Some(rule) = self.registry.rule(&f.change.kind) else {
+                continue;
+            };
+            let Some(hop_cost) = rule.cost else {
+                continue;
+            };
+            let legit = observed_legit_override
+                .get(&f.id)
+                .copied()
+                .unwrap_or_else(|| legit_by_node.get(&f.change.from).copied().unwrap_or(0));
+            let base_effort: u64 = match rule.remedy.as_deref() {
+                Some(_) => 10,
+                None => 10_000,
+            };
+            muts.push(GraphMutation::Upsert(IncrementalEdge {
+                id: f.id.clone(),
+                from: f.change.from.clone(),
+                to: f.change.to.clone(),
+                kind: f.change.kind.clone(),
+                producer: f.producer.clone(),
+                hop_cost: hop_cost as usize,
+                valid_from: f.change.valid_from,
+                valid_until: f.change.valid_until,
+                guard: f
+                    .change
+                    .guard
+                    .as_ref()
+                    .map_or(GuardVerdict::Allowed, |g| g.verdict),
+                conjunctive_group: f.change.conjunctive_group.clone(),
+                observed_legit_consumers: legit,
+                registry_base_effort: base_effort,
+            }));
+        }
+        engine.apply_micro_batch(0, 1, muts, self.view.at);
+        engine.compute_three_cuts(entries, legit_impact_weight)
     }
 
     pub fn without(mut self, edges: &BTreeSet<String>) -> Result<Self> {

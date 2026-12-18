@@ -119,13 +119,19 @@ impl Journal {
             let diff = ChangeImpact::compare(&before, &after);
             ensure!(!diff.blocked, "unsafe change");
             for (source, _) in diff.lost_pairs {
-                if irongraph_esr::Role::Workload.accepts(self.trust.nodes[&source].role) {
+                if view
+                    .node_for(&self.trust, &source)
+                    .is_some_and(|n| irongraph_esr::Role::Workload.accepts(n.role))
+                {
                     jobs.insert(source.clone());
                 }
                 lost.insert(source);
             }
             for (source, _, _) in before.impacts.difference(&after.impacts) {
-                if irongraph_esr::Role::Workload.accepts(self.trust.nodes[source].role) {
+                if view
+                    .node_for(&self.trust, source)
+                    .is_some_and(|n| irongraph_esr::Role::Workload.accepts(n.role))
+                {
                     jobs.insert(source.clone());
                 }
             }

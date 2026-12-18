@@ -45,11 +45,14 @@ pub fn reviews(trust: &Trust, view: &View, graph: &Assessment) -> BTreeMap<Strin
             || node.tier0
             || targets("AUTHENTICATES_AS")
                 .union(&authorized)
-                .any(|s| trust.nodes[s].tier0);
+                .any(|s| trust.nodes.get(s).is_some_and(|n| n.tier0));
         if sponsors.is_empty() {
             actions.insert("REQUEST_ATTESTATION");
         }
-        if sponsors.iter().any(|s| trust.nodes[s].terminated) {
+        if sponsors
+            .iter()
+            .any(|s| trust.nodes.get(s).is_some_and(|n| n.terminated))
+        {
             actions.insert("TRANSFER_SPONSOR");
         }
         if !renewal_authorities.is_empty() {
@@ -108,6 +111,32 @@ pub struct ChangeImpact {
 
 impl ChangeImpact {
     pub fn compare(before: &Assessment, after: &Assessment) -> Self {
+        Self::compare_with_relevant_faults(before, after, &before.faults, &after.faults)
+    }
+
+    /// v4 Defect 8: Scoped prevention gate — `blocked` considers ONLY faults whose scope
+    /// intersects the change's affected subgraph (e.g., a GitHub change is never blocked by
+    /// a stale Snowflake producer).
+    pub fn compare_scoped(
+        before: &Assessment,
+        after: &Assessment,
+        before_relevant_faults: &BTreeSet<String>,
+        after_relevant_faults: &BTreeSet<String>,
+    ) -> Self {
+        Self::compare_with_relevant_faults(
+            before,
+            after,
+            before_relevant_faults,
+            after_relevant_faults,
+        )
+    }
+
+    fn compare_with_relevant_faults(
+        before: &Assessment,
+        after: &Assessment,
+        before_faults: &BTreeSet<String>,
+        after_faults: &BTreeSet<String>,
+    ) -> Self {
         let pairs = |a: &Assessment| {
             a.witnesses
                 .iter()
@@ -174,8 +203,8 @@ impl ChangeImpact {
             || !new_issuers.is_empty()
             || !new_ambient_agents.is_empty()
             || before.context != after.context
-            || !before.faults.is_empty()
-            || !after.faults.is_empty()
+            || !before_faults.is_empty()
+            || !after_faults.is_empty()
             || !new_pairs.is_empty()
             || !new_data_access.is_empty();
         Self {

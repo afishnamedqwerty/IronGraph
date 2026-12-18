@@ -5,7 +5,7 @@ use irongraph_lineage::{Credential, Decision, Mediation, Page, Trust, View};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Signal {
     pub code: String,
     pub subject: String,
@@ -145,7 +145,7 @@ pub fn detect(
         match c.kind.as_str() {
             "CONSUMED_BY"
                 if matches!(
-                    trust.nodes[&c.from].credential,
+                    view.node_for(trust, &c.from).and_then(|n| n.credential),
                     Some(Credential::C0 | Credential::C0b)
                 ) =>
             {
@@ -180,7 +180,7 @@ pub fn detect(
                     );
                 }
             }
-            "SPONSORED_BY" if trust.nodes[&c.to].terminated => emit(
+            "SPONSORED_BY" if trust.nodes.get(&c.to).is_some_and(|n| n.terminated) => emit(
                 "D6C",
                 &c.from,
                 &c.evidence,
@@ -191,7 +191,9 @@ pub fn detect(
             ),
             "CONTAINS_SECRET" if c.public => emit("D6D_PUBLIC", &c.to, &c.evidence, true),
             "CALLED_TOOL" | "ACCESSED_RESOURCE"
-                if Role::Agent.accepts(trust.nodes[&c.from].role) =>
+                if view
+                    .node_for(trust, &c.from)
+                    .is_some_and(|n| Role::Agent.accepts(n.role)) =>
             {
                 let tool = c.kind == "CALLED_TOOL";
                 if tool {
@@ -307,7 +309,7 @@ pub fn detect(
                 .iter()
                 .filter(|f| f.change.kind == "CONTAINS_SECRET" && f.change.to == *id)
             {
-                if trust.nodes[&f.change.from].vault {
+                if trust.nodes.get(&f.change.from).is_some_and(|n| n.vault) {
                     vault_copies.push(f);
                 } else {
                     outside_copies.push(f);
@@ -385,7 +387,8 @@ pub fn detect(
             let mut environments = BTreeSet::new();
             while let Some(curr) = queue.pop_front() {
                 for &next in control_out.get(curr).into_iter().flatten() {
-                    if let Some(env) = trust.nodes[next].environment.as_deref() {
+                    if let Some(env) = trust.nodes.get(next).and_then(|n| n.environment.as_deref())
+                    {
                         environments.insert(env);
                     }
                     if visited.insert(next) {
@@ -473,5 +476,73 @@ pub fn detect(
         request_links,
         signals,
         placements,
+    }
+}
+
+/// v4 Re-hosting of D1–D5 detectors directly on the single signed v3/v4 projection so the
+/// v2 HTTP graph is retired and the single signed journal is the sole source of exposure numbers.
+#[derive(Debug, Clone, Serialize)]
+pub struct RehostedD1D5Report {
+    pub d1_new_pairs: Vec<(String, String)>,
+    pub d2_traversal_alerts: Vec<Signal>,
+    pub d3_precondition_exposure_bp: Option<usize>,
+    pub d3_exposure_bounds_bp: (Option<usize>, Option<usize>),
+    pub d4_scoped_faults: BTreeSet<String>,
+    pub d5_exposure_drift_bp: Option<i64>,
+}
+
+pub fn detect_d1_d5_on_projection(
+    before: Option<&Assessment>,
+    after: &Assessment,
+    view: &View,
+) -> RehostedD1D5Report {
+    let mut d1_new_pairs = Vec::new();
+    let old_pairs: BTreeSet<(String, String)> = before
+        .map(|b| {
+            b.witnesses
+                .iter()
+                .flat_map(|(s, m)| m.keys().map(move |t| (s.clone(), t.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (src, sinks) in &after.witnesses {
+        for sink in sinks.keys() {
+            let pair = (src.clone(), sink.clone());
+            if !old_pairs.contains(&pair) {
+                d1_new_pairs.push(pair);
+            }
+        }
+    }
+    // D2: observed traversal (CONSUMED_BY / CALLED_TOOL / ACCESSED_RESOURCE) along any Tier-0 reachable subject.
+    let mut d2_traversal_alerts = Vec::new();
+    for f in view.verified() {
+        if matches!(
+            f.change.kind.as_str(),
+            "CONSUMED_BY" | "CALLED_TOOL" | "ACCESSED_RESOURCE"
+        ) && (after.witnesses.contains_key(&f.change.from)
+            || after.witnesses.contains_key(&f.change.to))
+        {
+            d2_traversal_alerts.push(Signal {
+                code: "D2_PROJECTION_TRAVERSAL".into(),
+                subject: f.change.from.clone(),
+                evidence: f.change.evidence.clone(),
+                incident: true,
+            });
+        }
+    }
+    let d5_exposure_drift_bp = match (
+        before.and_then(|b| b.exposure.exact_bp),
+        after.exposure.exact_bp,
+    ) {
+        (Some(b), Some(a)) => Some(a as i64 - b as i64),
+        _ => None,
+    };
+    RehostedD1D5Report {
+        d1_new_pairs,
+        d2_traversal_alerts,
+        d3_precondition_exposure_bp: after.exposure.exact_bp,
+        d3_exposure_bounds_bp: (after.exposure.lower_bp, after.exposure.upper_bp),
+        d4_scoped_faults: after.faults.clone(),
+        d5_exposure_drift_bp,
     }
 }

@@ -5,7 +5,7 @@ model_artifact: inkling-2-mini-secgraph-v2.1.4
 summarizer_artifact: secgraph-summarizer-v2.1.1
 calibrator_artifact: secgraph-bayesian-calibrator-2026.12.10
 semantic_contracts:
-  ocsf_schema: "1.10.0"
+  ocsf_schema: "1.9.0"
   esr: "2.1.0"
   collector_models: "1.2.0"
   freshness_registry: "1.3.0"

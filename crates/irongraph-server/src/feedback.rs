@@ -18,7 +18,16 @@ pub struct AnalystFeedbackRecord {
     pub model_matched_ground_truth: bool,
     pub is_random_auto_close_audit: bool,
     pub primary_analyst_id: String,
+    /// Authenticated principal identity derived from verified transport credentials (v4 Defect 5).
+    #[serde(default)]
+    pub primary_principal_id: String,
+    #[serde(default)]
+    pub primary_role_group: String,
     pub second_analyst_id: Option<String>,
+    #[serde(default)]
+    pub second_principal_id: Option<String>,
+    #[serde(default)]
+    pub second_role_group: Option<String>,
     pub dual_confirmed: bool,
     pub missed_evidence_uids: Vec<String>,
     pub submitted_at: DateTime<Utc>,
@@ -47,6 +56,35 @@ impl DualAdjudicationFlywheel {
         primary_analyst_id: String,
         missed_evidence_uids: Vec<String>,
     ) -> AnalystFeedbackRecord {
+        self.submit_primary_authenticated(
+            situation_uid,
+            trigger_key,
+            pooled_log_odds,
+            adjudicated_class,
+            model_matched_ground_truth,
+            is_random_auto_close_audit,
+            primary_analyst_id.clone(),
+            primary_analyst_id,
+            "soc_tier1".to_string(),
+            missed_evidence_uids,
+        )
+    }
+
+    /// v4 Defect 5: Bind primary submission to an authenticated transport principal and role group.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_primary_authenticated(
+        &mut self,
+        situation_uid: String,
+        trigger_key: String,
+        pooled_log_odds: f64,
+        adjudicated_class: TriageClass,
+        model_matched_ground_truth: bool,
+        is_random_auto_close_audit: bool,
+        primary_analyst_id: String,
+        primary_principal_id: String,
+        primary_role_group: String,
+        missed_evidence_uids: Vec<String>,
+    ) -> AnalystFeedbackRecord {
         let id = format!("fb_{}", Uuid::new_v4().simple());
         let rec = AnalystFeedbackRecord {
             feedback_id: id.clone(),
@@ -57,7 +95,11 @@ impl DualAdjudicationFlywheel {
             model_matched_ground_truth,
             is_random_auto_close_audit,
             primary_analyst_id,
+            primary_principal_id,
+            primary_role_group,
             second_analyst_id: None,
+            second_principal_id: None,
+            second_role_group: None,
             dual_confirmed: false,
             missed_evidence_uids,
             submitted_at: Utc::now(),
@@ -73,16 +115,52 @@ impl DualAdjudicationFlywheel {
         feedback_id: &str,
         second_analyst_id: &str,
     ) -> anyhow::Result<AnalystFeedbackRecord> {
+        self.confirm_secondary_authenticated(
+            feedback_id,
+            second_analyst_id,
+            second_analyst_id,
+            "soc_tier2",
+            false,
+        )
+    }
+
+    /// v4 Defect 5: Enforce two-person rule on authenticated transport principals (never arbitrary strings).
+    /// When `require_distinct_group` is true (calibration), also requires a distinct role group.
+    pub fn confirm_secondary_authenticated(
+        &mut self,
+        feedback_id: &str,
+        second_analyst_id: &str,
+        second_principal_id: &str,
+        second_role_group: &str,
+        require_distinct_group: bool,
+    ) -> anyhow::Result<AnalystFeedbackRecord> {
         let rec = self
             .records
             .get_mut(feedback_id)
             .ok_or_else(|| anyhow::anyhow!("feedback '{feedback_id}' not found"))?;
-        if rec.primary_analyst_id == second_analyst_id {
+        anyhow::ensure!(
+            !second_principal_id.trim().is_empty(),
+            "Dual-adjudication violation: missing authenticated confirming principal"
+        );
+        if rec.primary_principal_id == second_principal_id
+            || rec.primary_analyst_id == second_analyst_id
+        {
             anyhow::bail!(
-                "Dual-adjudication violation: second analyst must differ from primary analyst"
+                "Dual-adjudication violation: confirming authenticated principal must differ from submitting principal"
+            );
+        }
+        if require_distinct_group
+            && !rec.primary_role_group.is_empty()
+            && rec.primary_role_group == second_role_group
+        {
+            anyhow::bail!(
+                "Dual-adjudication calibration violation: confirming role group '{}' must differ from primary role group",
+                second_role_group
             );
         }
         rec.second_analyst_id = Some(second_analyst_id.to_string());
+        rec.second_principal_id = Some(second_principal_id.to_string());
+        rec.second_role_group = Some(second_role_group.to_string());
         rec.dual_confirmed = true;
         rec.confirmed_at = Some(Utc::now());
         Ok(rec.clone())

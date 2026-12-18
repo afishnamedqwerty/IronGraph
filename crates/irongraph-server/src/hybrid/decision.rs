@@ -45,7 +45,8 @@ pub(super) fn review(
     // Tier0_Effective reflects operational Tier-0 dependency (never mere attacker reachability).
     let protected = !current
         || [target, &signal.subject].iter().any(|id| {
-            trust.nodes[*id].tier0 || graph.standing.protected_dependencies.contains(*id)
+            trust.nodes.get(*id).is_some_and(|n| n.tier0)
+                || graph.standing.protected_dependencies.contains(*id)
         });
     let reach_status = if !current {
         "UNKNOWN_STALE"
@@ -57,8 +58,9 @@ pub(super) fn review(
     } else {
         "UNREACHABLE"
     };
-    let axis = trust.nodes[&signal.subject]
-        .credential
+    let axis = view
+        .node_for(trust, &signal.subject)
+        .and_then(|n| n.credential)
         .as_ref()
         .map(|x| format!("{x:?}"))
         .unwrap_or_else(|| "UNKNOWN".into());

@@ -134,7 +134,7 @@ impl SituationCepAggregator {
                     activity_name: "graph.reachability.mutation".to_string(),
                     time: ts,
                     metadata: OcsfMetadata {
-                        version: "1.10.0".to_string(),
+                        version: irongraph_contracts::PINNED_OCSF_VERSION.to_string(),
                         uid: format!("evt_{full_hex}"),
                         source: finding
                             .affected_source

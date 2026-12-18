@@ -6,6 +6,8 @@ pub mod cutover;
 mod decision;
 pub mod health;
 pub mod lifecycle;
+pub mod maturity;
+pub mod migration;
 pub mod release;
 pub mod service;
 pub mod triage;
@@ -386,7 +388,7 @@ impl Journal {
     pub fn import(&mut self, envelope: SignedPage, now: i64) -> Result<i64> {
         let trust = &self.trust;
         let registry = &self.registry;
-        trust.verify(&envelope, now)?;
+        trust.verify_for_registry(registry, &envelope, now)?;
         let page = &envelope.page;
         let encoded = serde_json::to_vec(&envelope)?;
         let tx = self
@@ -457,9 +459,16 @@ impl Journal {
                 let baseline = Projection::new(registry, trust, &previous, context).assess();
                 let delta = ChangeImpact::compare(&baseline, &graph);
                 for (subject, sink) in delta.new_pairs {
-                    if trust.nodes[&subject].role.eligible() {
+                    if view
+                        .node_for(trust, &subject)
+                        .is_some_and(|n| n.role.eligible())
+                    {
                         findings.signals.insert(Signal {
-                            code: "D1_NEW_PAIR".into(),
+                            code: if view.dark_identities.contains_key(&subject) {
+                                "DARK_IDENTITY_TIER0_REACH".into()
+                            } else {
+                                "D1_NEW_PAIR".into()
+                            },
                             subject,
                             evidence: sink,
                             incident: true,
@@ -467,7 +476,10 @@ impl Journal {
                     }
                 }
                 for (subject, resource, action) in delta.new_data_access {
-                    if trust.nodes[&subject].role.eligible() {
+                    if view
+                        .node_for(trust, &subject)
+                        .is_some_and(|n| n.role.eligible())
+                    {
                         findings.signals.insert(Signal {
                             code: "D1_DATA_IMPACT".into(),
                             subject,
@@ -476,6 +488,20 @@ impl Journal {
                         });
                     }
                 }
+            }
+            // v4 Defect 6: any newly observed dark identity opens a case immediately (P1 if Tier-0 reachable).
+            for (dark_id, dark_case) in &view.dark_identities {
+                let reaches_t0 = graph.witnesses.contains_key(dark_id);
+                findings.signals.insert(Signal {
+                    code: if reaches_t0 {
+                        "DARK_IDENTITY_TIER0_REACH".into()
+                    } else {
+                        "DARK_IDENTITY_OBSERVED".into()
+                    },
+                    subject: dark_id.clone(),
+                    evidence: dark_case.evidence.clone(),
+                    incident: reaches_t0,
+                });
             }
             let governance = reviews(trust, &view, &graph);
             for signal in findings.signals {

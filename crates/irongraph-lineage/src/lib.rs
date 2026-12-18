@@ -1,6 +1,17 @@
 //! Tenant-local, signed metadata ingestion. No credential or arbitrary JSON fields.
+pub mod conformance;
+pub mod dark;
 pub mod discovery;
 use anyhow::{ensure, Context, Result};
+pub use conformance::{
+    contains_raw_credential_material, schedule_discovery_budget, ApiTranscript, BaselineStore,
+    BehaviorObservation, ConnectorAssurance, GraphWeightedDrift, IdentityBehaviorBaseline,
+    ProducerFrontier, ScheduledCollection,
+};
+pub use dark::{
+    compute_completeness_metrics, CompletenessMetrics, DarkIdentityCase, DarkIdentityState,
+    OperatorOverride,
+};
 use irongraph_esr::{Registry, Role};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
@@ -62,7 +73,7 @@ pub struct ExpectedSource {
     pub conformance_digest: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Family {
     CloudIam,
@@ -109,19 +120,41 @@ pub struct Node {
     #[serde(default)]
     pub terminated: bool,
 }
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Credential {
     C0,
     C0b,
     C1,
     C2,
+    /// v4 per-transaction, call-chain scoped (IETF Transaction Tokens / ID-JAG).
+    C3,
 }
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mediation {
     M0,
     M1,
     M2,
     M3,
+}
+
+/// v4 provider-evaluated edge condition / explicit-deny verdict (SCPs, permission boundaries, Entra CA).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum GuardVerdict {
+    #[default]
+    Allowed,
+    Denied,
+    /// Unevaluable conditions mark the edge `possible`, never confirmed.
+    Unevaluable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeGuard {
+    pub evaluator_version: String,
+    pub verdict: GuardVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -157,6 +190,9 @@ pub struct Coverage {
     pub reconciled: bool,
     pub permissions_ok: bool,
     pub all_pages: bool,
+    /// v4 Defect 9: SHA-256 digest of the measured API transcript (pagination, permissions, canary).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_digest: Option<String>,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Decision {
@@ -191,6 +227,21 @@ pub struct Change {
     pub tainted: bool,
     #[serde(default)]
     pub cost: Option<u32>,
+    /// v4 Defect 1: monotonic provider-side revision for versioned withdrawals & re-observations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<u64>,
+    /// v4 provider policy evaluator guard (SCP / permission boundary / Entra CA / explicit deny).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<EdgeGuard>,
+    /// v4 `CAN_MINT_AS` measured hourly mint rate (unbounded renewal = standing trust).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mint_rate_per_hour: Option<u32>,
+    /// v4 `CAN_MINT_AS` configured mint-rate budget; absence caps credential class at C1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mint_rate_budget: Option<u32>,
+    /// v4 conjunctive prerequisite group ID (AND-node: all inputs in the group must be reached).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conjunctive_group: Option<String>,
 }
 impl Change {
     pub fn relation(&self) -> String {
@@ -322,6 +373,27 @@ impl Trust {
             .map_err(|_| anyhow::anyhow!("unverified page"))?;
         self.validate_page(p, now)
     }
+
+    /// v4 Defect 2: Verify signature, scope, and reject collector impersonation (`COLLECTOR_KIND_MISMATCH`)
+    /// at admission whenever a producer asserts a known ESR kind outside its bound `producer.kinds`.
+    pub fn verify_for_registry(
+        &self,
+        registry: &Registry,
+        envelope: &SignedPage,
+        now: i64,
+    ) -> Result<()> {
+        self.verify(envelope, now)?;
+        let producer = self
+            .producers
+            .get(&envelope.page.producer)
+            .context("COLLECTOR_UNREGISTERED")?;
+        for c in &envelope.page.changes {
+            if registry.rule(&c.kind).is_some() {
+                ensure!(producer.kinds.contains(&c.kind), "COLLECTOR_KIND_MISMATCH");
+            }
+        }
+        Ok(())
+    }
     pub fn validate_page(&self, p: &Page, now: i64) -> Result<()> {
         let producer = self
             .producers
@@ -383,38 +455,205 @@ pub struct Fact {
     pub change: Change,
 }
 
+/// v4 Defect 3: Fault keyed to `(producer, kind, subject_scope)` so a bad page from one
+/// producer never blinds nodes outside that producer's scope and clears on the next clean checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ScopedFault {
+    pub code: String,
+    pub producer: Option<String>,
+    pub kind: Option<String>,
+    pub subject_scope: Option<String>,
+}
+
+impl ScopedFault {
+    pub fn global(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            producer: None,
+            kind: None,
+            subject_scope: None,
+        }
+    }
+    pub fn scoped(
+        code: impl Into<String>,
+        producer: impl Into<String>,
+        kind: Option<String>,
+        subject_scope: Option<String>,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            producer: Some(producer.into()),
+            kind,
+            subject_scope,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct View {
     pub facts: Vec<Fact>,
     pub possible: Vec<Fact>,
     pub faults: BTreeSet<String>,
+    /// v4 Defect 3: structured faults scoped to `(producer, kind, subject_scope)`.
+    pub scoped_faults: BTreeSet<ScopedFault>,
+    /// v4 Defect 6: identities observed in authoritative pages absent from `trust.nodes`.
+    pub dark_identities: BTreeMap<String, DarkIdentityCase>,
     pub at: i64,
     pub revision: i64,
     health: BTreeMap<String, (i64, Vec<Coverage>)>,
 }
 
 impl View {
+    /// Returns the inventory node if known, or synthesizes a `Role::Unclassified` node for a
+    /// discovered dark identity so reachability is computed immediately.
+    pub fn node_for(&self, trust: &Trust, node_id: &str) -> Option<Node> {
+        trust.nodes.get(node_id).cloned().or_else(|| {
+            self.dark_identities
+                .get(node_id)
+                .map(|d| d.synthetic_node())
+        })
+    }
+
+    /// True if any unscoped/global fault (not tied to a single producer) is active.
+    pub fn has_global_fault(&self) -> bool {
+        self.scoped_faults.iter().any(|f| f.producer.is_none())
+            || self.faults.iter().any(|code| {
+                matches!(
+                    code.as_str(),
+                    "STREAM_FAULT"
+                        | "COLLECTOR_UNREGISTERED"
+                        | "SCOPE_MISMATCH"
+                        | "NO_TIER0_INVENTORY"
+                        | "CONTEXT_REQUIRED"
+                        | "CONFLICTING_SUPPORT"
+                )
+            })
+    }
+
+    /// Set of nodes degraded by active scoped faults (v4 Defect 3).
+    /// Nodes strictly outside faulty producers' scopes retain their exact reachability status.
+    pub fn degraded_nodes(&self, trust: &Trust) -> BTreeSet<String> {
+        let mut degraded = BTreeSet::new();
+        if self.has_global_fault() {
+            degraded.extend(trust.nodes.keys().cloned());
+            degraded.extend(self.dark_identities.keys().cloned());
+            return degraded;
+        }
+        let faulty_producers: BTreeSet<&str> = self
+            .scoped_faults
+            .iter()
+            .filter_map(|f| f.producer.as_deref())
+            .collect();
+        if faulty_producers.is_empty() {
+            return degraded;
+        }
+        for sf in &self.scoped_faults {
+            if let Some(sub) = &sf.subject_scope {
+                degraded.insert(sub.clone());
+            }
+            if let Some(prod) = &sf.producer {
+                if let Some(exp) = trust.expected.get(prod) {
+                    for subjects in exp.required.values() {
+                        degraded.extend(subjects.iter().cloned());
+                    }
+                } else if trust.expected.is_empty() {
+                    // Single/unscoped legacy trust file without `expected`: degrade all nodes.
+                    degraded.extend(trust.nodes.keys().cloned());
+                }
+            }
+        }
+        // Any fact or dark identity emitted by a faulty producer also degrades its endpoints.
+        for f in self.facts.iter().chain(self.possible.iter()) {
+            if faulty_producers.contains(f.producer.as_str()) {
+                degraded.insert(f.change.from.clone());
+                degraded.insert(f.change.to.clone());
+            }
+        }
+        for (id, d) in &self.dark_identities {
+            if faulty_producers.contains(d.producer.as_str()) {
+                degraded.insert(id.clone());
+            }
+        }
+        degraded
+    }
+
+    /// Returns only active faults whose scope intersects the given nodes or producers (v4 Defect 8).
+    pub fn faults_intersecting(
+        &self,
+        trust: &Trust,
+        affected_nodes: &BTreeSet<String>,
+        affected_producers: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        if self.has_global_fault() {
+            for f in &self.faults {
+                if matches!(
+                    f.as_str(),
+                    "STREAM_FAULT"
+                        | "COLLECTOR_UNREGISTERED"
+                        | "SCOPE_MISMATCH"
+                        | "NO_TIER0_INVENTORY"
+                        | "CONTEXT_REQUIRED"
+                        | "CONFLICTING_SUPPORT"
+                ) {
+                    out.insert(f.clone());
+                }
+            }
+        }
+        for sf in &self.scoped_faults {
+            let producer_hit = sf
+                .producer
+                .as_ref()
+                .is_some_and(|p| affected_producers.contains(p));
+            let subject_hit = sf
+                .subject_scope
+                .as_ref()
+                .is_some_and(|s| affected_nodes.contains(s));
+            let expected_hit = sf.producer.as_ref().is_some_and(|p| {
+                trust.expected.get(p).is_some_and(|exp| {
+                    exp.required
+                        .values()
+                        .any(|subs| subs.iter().any(|s| affected_nodes.contains(s)))
+                })
+            });
+            if sf.producer.is_none() || producer_hit || subject_hit || expected_hit {
+                out.insert(sf.code.clone());
+            }
+        }
+        out
+    }
+
     /// Caller supplies verified journal rows in commit order, bounded by known revision.
     pub fn replay(registry: &Registry, trust: &Trust, rows: &[(i64, Page)], at: i64) -> Self {
         let mut view = Self {
             at,
             ..Default::default()
         };
-        let mut current = BTreeMap::new();
+        let mut current: BTreeMap<(String, String), Fact> = BTreeMap::new();
+        // Track transient per-producer assertion faults so they clear on the producer's next
+        // clean reconciled checkpoint (v4 Defect 3).
+        let mut transient_faults: BTreeMap<String, Vec<ScopedFault>> = BTreeMap::new();
+
         for (rev, p) in rows {
             view.revision = *rev;
             let Some(producer) = trust.producers.get(&p.producer) else {
                 view.faults.insert("COLLECTOR_UNREGISTERED".into());
+                view.scoped_faults
+                    .insert(ScopedFault::global("COLLECTOR_UNREGISTERED"));
                 continue;
             };
             if p.tenant != trust.tenant || p.scope != producer.scope {
                 view.faults.insert("SCOPE_MISMATCH".into());
+                view.scoped_faults
+                    .insert(ScopedFault::global("SCOPE_MISMATCH"));
                 continue;
             }
+            let mut page_had_fault = false;
             if p.observed_at <= at {
                 view.health
                     .insert(p.producer.clone(), (p.observed_at, p.coverage.clone()));
             }
+            let producer_family = trust.expected.get(&p.producer).map(|e| e.family);
             for c in &p.changes {
                 if c.valid_from > at {
                     continue;
@@ -425,34 +664,136 @@ impl View {
                     sequence: p.sequence,
                     change: c.clone(),
                 };
-                let endpoints = trust.nodes.get(&c.from).zip(trust.nodes.get(&c.to));
+                // v4 Defect 6: unknown endpoints become OBSERVED dark identities (Role::Unclassified)
+                // rather than latching a global INVALID_ASSERTION fault.
+                let from_node = if let Some(n) = trust.nodes.get(&c.from) {
+                    n.clone()
+                } else {
+                    let entry = view
+                        .dark_identities
+                        .entry(c.from.clone())
+                        .or_insert_with(|| {
+                            DarkIdentityCase::new_observed(
+                                c.from.clone(),
+                                p.producer.clone(),
+                                producer_family,
+                                Some(p.scope.clone()),
+                                c.valid_from,
+                                c.evidence.clone(),
+                            )
+                        });
+                    entry.synthetic_node()
+                };
+                let to_node = if let Some(n) = trust.nodes.get(&c.to) {
+                    n.clone()
+                } else {
+                    let entry = view.dark_identities.entry(c.to.clone()).or_insert_with(|| {
+                        DarkIdentityCase::new_observed(
+                            c.to.clone(),
+                            p.producer.clone(),
+                            producer_family,
+                            Some(p.scope.clone()),
+                            c.valid_from,
+                            c.evidence.clone(),
+                        )
+                    });
+                    entry.synthetic_node()
+                };
+
                 let Some(rule) = registry.rule(&c.kind) else {
-                    view.faults.insert("ESR_UNMAPPED_KIND".into());
-                    if endpoints.is_some() {
-                        view.possible.push(fact)
-                    }
+                    page_had_fault = true;
+                    transient_faults
+                        .entry(p.producer.clone())
+                        .or_default()
+                        .push(ScopedFault::scoped(
+                            "ESR_UNMAPPED_KIND",
+                            p.producer.clone(),
+                            Some(c.kind.clone()),
+                            Some(c.from.clone()),
+                        ));
+                    view.possible.push(fact);
                     continue;
                 };
-                if !producer.kinds.contains(&c.kind)
-                    || !endpoints
-                        .is_some_and(|(a, b)| rule.from.accepts(a.role) && rule.to.accepts(b.role))
-                    || rule.predicate != c.predicate
-                {
-                    view.faults.insert("INVALID_ASSERTION".into());
+                if !producer.kinds.contains(&c.kind) {
+                    page_had_fault = true;
+                    transient_faults
+                        .entry(p.producer.clone())
+                        .or_default()
+                        .push(ScopedFault::scoped(
+                            "COLLECTOR_KIND_MISMATCH",
+                            p.producer.clone(),
+                            Some(c.kind.clone()),
+                            Some(c.from.clone()),
+                        ));
                     continue;
                 }
-                current.insert((p.producer.clone(), fact.id.clone()), fact);
+                if !(rule.from.accepts(from_node.role) && rule.to.accepts(to_node.role))
+                    || rule.predicate != c.predicate
+                {
+                    page_had_fault = true;
+                    transient_faults
+                        .entry(p.producer.clone())
+                        .or_default()
+                        .push(ScopedFault::scoped(
+                            "INVALID_ASSERTION",
+                            p.producer.clone(),
+                            Some(c.kind.clone()),
+                            Some(c.from.clone()),
+                        ));
+                    continue;
+                }
+
+                // v4 Defect 1: versioned withdrawals & re-observations scoped strictly to this producer.
+                let key = (p.producer.clone(), fact.id.clone());
+                if let Some(prev) = current.get(&key) {
+                    if let (Some(prev_sr), Some(new_sr)) =
+                        (prev.change.source_revision, c.source_revision)
+                    {
+                        if new_sr <= prev_sr {
+                            // Stale withdrawal or stale replay cannot override a newer source_revision.
+                            continue;
+                        }
+                    } else if c.decision == Decision::Delete && p.sequence <= prev.sequence {
+                        continue;
+                    }
+                }
+                current.insert(key, fact);
+            }
+            // v4 Defect 3: a clean reconciled checkpoint from this producer at <= `at` clears
+            // earlier transient assertion faults for this producer!
+            let clean_reconciled = !page_had_fault
+                && p.observed_at <= at
+                && !p.coverage.is_empty()
+                && p.coverage
+                    .iter()
+                    .all(|c| c.reconciled && c.permissions_ok && c.all_pages && c.canary_at <= at);
+            if clean_reconciled {
+                transient_faults.remove(&p.producer);
             }
         }
+
+        for faults in transient_faults.into_values() {
+            for sf in faults {
+                view.faults.insert(sf.code.clone());
+                view.scoped_faults.insert(sf);
+            }
+        }
+
         for (name, source) in &trust.expected {
             if !trust.producers.get(name).is_some_and(|p| {
                 p.scope == source.scope && source.required.keys().all(|k| p.kinds.contains(k))
             }) {
-                view.faults.insert(format!("MISSING_SCOPE:{name}"));
+                let code = format!("MISSING_SCOPE:{name}");
+                view.faults.insert(code.clone());
+                view.scoped_faults
+                    .insert(ScopedFault::scoped(code, name.clone(), None, None));
                 continue;
             }
             if at < source.verified_since || at >= source.review_expires {
-                view.faults.insert(format!("ADVISORY:{name}"));
+                let code = format!("ADVISORY:{name}");
+                view.faults.insert(code.clone());
+                view.scoped_faults
+                    .insert(ScopedFault::scoped(code, name.clone(), None, None));
             }
             for (kind, subjects) in &source.required {
                 for subject in subjects {
@@ -470,22 +811,34 @@ impl View {
                                 && at - c.canary_at <= p.canary_sla_s.min(86400)
                         })
                     }) {
-                        view.faults
-                            .insert(format!("MISSING_CHECKPOINT:{name}:{kind}:{subject}"));
+                        let code = format!("MISSING_CHECKPOINT:{name}:{kind}:{subject}");
+                        view.faults.insert(code.clone());
+                        view.scoped_faults.insert(ScopedFault::scoped(
+                            code,
+                            name.clone(),
+                            Some(kind.clone()),
+                            Some(subject.clone()),
+                        ));
                     }
                 }
             }
         }
         for (name, p) in &trust.producers {
             if !trust.expected.is_empty() && !trust.expected.contains_key(name) {
-                view.faults.insert(format!("ADVISORY:{name}"));
+                let code = format!("ADVISORY:{name}");
+                view.faults.insert(code.clone());
+                view.scoped_faults
+                    .insert(ScopedFault::scoped(code, name.clone(), None, None));
             }
             if view
                 .health
                 .get(name)
                 .is_none_or(|(last, _)| *last > at || at - *last > p.max_age_s)
             {
-                view.faults.insert(format!("STALE:{name}"));
+                let code = format!("STALE:{name}");
+                view.faults.insert(code.clone());
+                view.scoped_faults
+                    .insert(ScopedFault::scoped(code, name.clone(), None, None));
             }
         }
         // A tombstone withdraws only that producer's support. Conflicting live
@@ -497,7 +850,13 @@ impl View {
             if c.decision == Decision::Delete || c.valid_until.is_some_and(|end| at >= end) {
                 continue;
             }
-            let claim = (c.decision, c.cost, c.tainted, c.public);
+            let claim = (
+                c.decision,
+                c.cost,
+                c.tainted,
+                c.public,
+                c.guard.as_ref().map(|g| g.verdict),
+            );
             if versions
                 .insert(f.id.clone(), claim)
                 .is_some_and(|prev| prev != claim)
@@ -515,8 +874,26 @@ impl View {
             }
             if conflicts.contains(&f.id) {
                 view.faults.insert("CONFLICTING_SUPPORT".into());
+                view.scoped_faults
+                    .insert(ScopedFault::global("CONFLICTING_SUPPORT"));
                 view.possible.push(f);
                 continue;
+            }
+            // v4 provider condition / explicit-deny guard handling
+            if let Some(guard) = &c.guard {
+                match guard.verdict {
+                    GuardVerdict::Denied => {
+                        let mut denied_fact = f;
+                        denied_fact.change.decision = Decision::Denied;
+                        view.facts.push(denied_fact);
+                        continue;
+                    }
+                    GuardVerdict::Unevaluable => {
+                        view.possible.push(f);
+                        continue;
+                    }
+                    GuardVerdict::Allowed => {}
+                }
             }
             if c.decision == Decision::Denied {
                 view.facts.push(f);
@@ -526,6 +903,12 @@ impl View {
                 || view.faults.contains(&format!("STALE:{}", f.producer))
             {
                 view.faults.insert("INCOMPLETE_EVIDENCE".into());
+                view.scoped_faults.insert(ScopedFault::scoped(
+                    "INCOMPLETE_EVIDENCE",
+                    f.producer.clone(),
+                    Some(c.kind.clone()),
+                    Some(c.from.clone()),
+                ));
                 view.possible.push(f)
             } else {
                 view.facts.push(f)
@@ -535,10 +918,10 @@ impl View {
     }
 
     /// Require every authoritative source of this relation to cover this exact subject and interval.
-    /// When `trust.expected` is populated, scopes authoritativeness to the producers whose `required`
-    /// matrix actually owns `(kind, subject)` so multi-account/multi-org producers do not deadlock.
+    /// Scopes fault checking strictly to global faults and faults belonging to the owning producer(s)
+    /// (v4 Defect 3), so an unrelated producer's fault never blinds this subject.
     pub fn complete(&self, trust: &Trust, subject: &str, kind: &str, start: i64, end: i64) -> bool {
-        if !self.faults.is_empty() || start < 0 || end < start || end > self.at {
+        if self.has_global_fault() || start < 0 || end < start || end > self.at {
             return false;
         }
         let mut found = false;
@@ -556,6 +939,14 @@ impl View {
                 if !owns_subject {
                     continue;
                 }
+            }
+            // Fail closed only if THIS producer has an active fault (not an unrelated producer!).
+            if self
+                .scoped_faults
+                .iter()
+                .any(|sf| sf.producer.as_deref() == Some(name.as_str()))
+            {
+                return false;
             }
             found = true;
             let Some((_, coverage)) = self.health.get(name) else {

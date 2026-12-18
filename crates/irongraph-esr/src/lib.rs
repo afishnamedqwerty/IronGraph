@@ -32,6 +32,8 @@ pub enum Role {
     Team,
     Copy,
     Issuer,
+    /// v4 Discovery by Contradiction: identity observed in authoritative logs before inventory registration.
+    Unclassified,
 }
 
 impl Role {
@@ -52,6 +54,7 @@ impl Role {
                         | AgentClass
                         | Runtime
                         | Mailbox
+                        | Unclassified
                 ),
                 Agent => matches!(actual, AgentClass | Runtime),
                 Workload => matches!(actual, Workflow | Agent | AgentClass | Runtime),

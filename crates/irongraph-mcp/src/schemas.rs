@@ -47,7 +47,7 @@ pub fn mcp_tool_definitions_openai() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "ocsf.get_actor_timeline",
-                "description": "Retrieve retention- and lag-aware normalized OCSF v1.10.0 timeline for a principal alias (auto-assigned next E aliases).",
+                "description": "Retrieve retention- and lag-aware normalized OCSF v1.9.0 timeline for a principal alias (auto-assigned next E aliases).",
                 "parameters": {
                     "type": "object",
                     "additionalProperties": false,
