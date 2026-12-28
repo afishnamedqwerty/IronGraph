@@ -1,0 +1,40 @@
+namespace Gatehouse {
+  entity EnsembleGroup;
+  entity Ensemble in [EnsembleGroup];
+
+  entity AssetGroup;
+  entity Resource in [AssetGroup];
+
+  type DecisionContext = {
+    session_policy_denials_15m: Long,
+    session_compactions_30m: Long,
+    depth_simplex_anomaly_bp: Long,
+    cot_depth_divergence_bp: Long,
+    human_approval_grant_verified: Bool,
+    deterministic_guard_passed: Bool,
+    delegation_depth: Long,
+    act_chain_acyclic: Bool,
+    root_principal_type: String,
+    explicit_tool_grant_verified: Bool,
+    capabilities_monotonic_subset: Bool,
+    fido2_quorum_count: Long,
+  };
+
+  action ReadOnlyQuery appliesTo {
+    principal: [Ensemble],
+    resource: [Resource],
+    context: DecisionContext,
+  };
+
+  action StateMutate appliesTo {
+    principal: [Ensemble],
+    resource: [Resource],
+    context: DecisionContext,
+  };
+
+  action LaunchJob appliesTo {
+    principal: [Ensemble],
+    resource: [Resource],
+    context: DecisionContext,
+  };
+}

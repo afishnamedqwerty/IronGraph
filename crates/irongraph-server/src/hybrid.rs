@@ -2,6 +2,7 @@
 //! shares a SQLite transaction. The journal is authoritative, projections are disposable.
 mod admission;
 mod authority;
+pub mod cognitive;
 pub mod cutover;
 mod decision;
 pub mod health;

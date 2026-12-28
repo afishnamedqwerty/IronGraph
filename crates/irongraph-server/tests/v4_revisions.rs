@@ -18,20 +18,27 @@
 use anyhow::Result;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use irongraph_cedar::hybrid::FrontierEnsemblePdp;
 use irongraph_contracts::ContractBundle;
 use irongraph_detectors::hybrid::detect_d1_d5_on_projection;
 use irongraph_esr::{Registry, Role};
 use irongraph_graph::{
-    hybrid::Projection, AndPrerequisite, GraphMutation, IncrementalEdge, IncrementalGraphEngine,
+    hybrid::Projection, AndPrerequisite, ConjunctiveRule, GraphMutation, IncrementalEdge,
+    IncrementalGraphEngine, PrincipalPolicyState,
 };
 use irongraph_lineage::{
-    compute_completeness_metrics, contains_raw_credential_material, schedule_discovery_budget,
-    ApiTranscript, BehaviorObservation, Change, ConnectorAssurance, Coverage, Credential,
-    DarkIdentityState, Decision, EdgeGuard, ExpectedSource, Family, GuardVerdict,
-    IdentityBehaviorBaseline, Mediation, Node, OperatorOverride, Page, Producer, ProducerFrontier,
-    SignedPage, Trust, View,
+    canonicalize_secret_material, compute_completeness_metrics, contains_raw_credential_material,
+    fingerprint, schedule_discovery_budget, ApiTranscript, BehaviorObservation, Change,
+    ConnectorAssurance, Coverage, Credential, DarkIdentityState, Decision, EdgeGuard,
+    ExpectedSource, Family, GuardVerdict, IdentityBehaviorBaseline, Mediation, Node,
+    OperatorOverride, Page, Producer, ProducerFrontier, SignedPage, Trust, View,
 };
 use irongraph_server::access::{self, Access, Role as AccessRole};
+use irongraph_server::hybrid::cognitive::{
+    evaluate_frontier_ensemble_action, evaluate_frontier_ensemble_with_lineage,
+    CognitiveTelemetryPayload, CollusionTracker, InterAgentEdgeKind, InterAgentLineageEdge,
+    LineageEncapsulationProof, SignedCognitiveTelemetry,
+};
 use irongraph_server::hybrid::maturity::{
     evaluate_apm_maturity, standing_trust_half_life_days, ApmLevel, EvidenceOrigin,
     TenantMaturityEvidence,
@@ -40,7 +47,7 @@ use irongraph_server::hybrid::migration::{
     derive_credential_class, derive_mediation_class, validate_agent_access_mode, AgentAccessMode,
     CaepEvent, CatalogueAction, CredentialMigration, DualApprovalGate, MigrationState,
     ObservationGate, ProposalGate, ProviderCredentialFacts, ProviderMediationFacts,
-    SignedActionCatalogue, VerifyGate,
+    RevocationProof, SignedActionCatalogue, VerifyGate,
 };
 use irongraph_server::hybrid::Journal;
 use irongraph_server::{build_router, IronGraphPipeline};
@@ -1229,7 +1236,8 @@ fn standing_trust_ladders_and_seven_state_safe_migration_controller() -> Result<
     mig.execute_cut(T + 200)?;
     assert_eq!(mig.state, MigrationState::Cut);
 
-    // Verify requires provider read-back disabled + failing canary + <=0 error delta + signed acked CAEP 1.0!
+    // Verify requires ZK-safe dual proof: provider read-back disabled + >=24h zero-auth audit window
+    // + <=0 error delta + signed acked CAEP 1.0 (zero raw customer secret replay!).
     let k_caep = kp(72);
     let caep_pub: [u8; 32] = k_caep.public_key().as_ref().try_into().unwrap();
     let mut caep = CaepEvent::sign_new(
@@ -1246,22 +1254,28 @@ fn standing_trust_ladders_and_seven_state_safe_migration_controller() -> Result<
         .verify_cut(
             &VerifyGate {
                 provider_readback_disabled: true,
-                old_credential_canary_failed: true,
+                audit_window_s: 86400,
+                observed_old_cred_auths: 0,
+                synthetic_canary_probe_failed: None,
                 error_rate_24h_delta_bp: 0,
-                caep_event: caep.clone(),
+                revocation_proof: RevocationProof::CaepAcknowledged {
+                    event: caep.clone(),
+                },
             },
-            &caep_pub,
+            Some(&caep_pub),
         )
         .is_err());
     caep.acknowledge(T + 202)?;
     mig.verify_cut(
         &VerifyGate {
             provider_readback_disabled: true,
-            old_credential_canary_failed: true,
+            audit_window_s: 86400,
+            observed_old_cred_auths: 0,
+            synthetic_canary_probe_failed: None,
             error_rate_24h_delta_bp: 0,
-            caep_event: caep,
+            revocation_proof: RevocationProof::CaepAcknowledged { event: caep },
         },
-        &caep_pub,
+        Some(&caep_pub),
     )?;
     assert_eq!(mig.state, MigrationState::Verify);
 
@@ -1326,4 +1340,1024 @@ fn apm_maturity_exit_criteria_and_standing_trust_half_life() {
     assert_eq!(live_res.claimed_level, ApmLevel::L5Optimizing);
     assert!(live_res.l3_met && live_res.l4_met && live_res.l5_met);
     assert_eq!(live_res.standing_trust_half_life_days, Some(3.0));
+}
+
+/// comments.md §1.1 & §1.5: Two-stage graph engine (Stage A intra-principal conjunctive materializer
+/// preserving session-identity soundness -> Stage B pure OR-graph reverse 0-1 SSSP forest) +
+/// governed-only costed cuts defeating adversarial backdoor traffic inflation.
+#[test]
+fn comments_two_stage_graph_engine_session_soundness_and_governed_cuts() -> Result<()> {
+    let mut engine = IncrementalGraphEngine::new(["Tier0Admin".into()].into());
+    // UserSplit can assume RoleA (holds ONLY iam:PassRole) AND RoleB (holds ONLY lambda:CreateFunction).
+    // UserJoint can assume RoleBoth (holds BOTH iam:PassRole AND lambda:CreateFunction in one session).
+    engine.apply_micro_batch(
+        0,
+        1,
+        vec![
+            GraphMutation::Upsert(IncrementalEdge {
+                id: "split_to_a".into(),
+                from: "UserSplit".into(),
+                to: "RoleA".into(),
+                kind: "CAN_ASSUME_ROLE".into(),
+                producer: "iam".into(),
+                hop_cost: 1,
+                valid_from: T,
+                valid_until: None,
+                guard: GuardVerdict::Allowed,
+                conjunctive_group: None,
+                observed_legit_consumers: 0,
+                registry_base_effort: 10,
+            }),
+            GraphMutation::Upsert(IncrementalEdge {
+                id: "split_to_b".into(),
+                from: "UserSplit".into(),
+                to: "RoleB".into(),
+                kind: "CAN_ASSUME_ROLE".into(),
+                producer: "iam".into(),
+                hop_cost: 1,
+                valid_from: T,
+                valid_until: None,
+                guard: GuardVerdict::Allowed,
+                conjunctive_group: None,
+                observed_legit_consumers: 0,
+                registry_base_effort: 10,
+            }),
+            GraphMutation::Upsert(IncrementalEdge {
+                id: "joint_to_both".into(),
+                from: "UserJoint".into(),
+                to: "RoleBoth".into(),
+                kind: "CAN_ASSUME_ROLE".into(),
+                producer: "iam".into(),
+                hop_cost: 1,
+                valid_from: T,
+                valid_until: None,
+                guard: GuardVerdict::Allowed,
+                conjunctive_group: None,
+                observed_legit_consumers: 0,
+                registry_base_effort: 10,
+            }),
+        ],
+        T,
+    );
+
+    let rules = vec![ConjunctiveRule {
+        id: "lambda_passrole_esc".into(),
+        required_permissions: ["iam:PassRole".into(), "lambda:CreateFunction".into()].into(),
+        escalation_kind: "ESCALATE_VIA_LAMBDA".into(),
+        target_role: "Tier0Admin".into(),
+        hop_cost: 1,
+    }];
+    let states = vec![
+        PrincipalPolicyState {
+            principal_id: "RoleA".into(),
+            effective_allowed_permissions: ["iam:PassRole".into()].into(),
+            ..Default::default()
+        },
+        PrincipalPolicyState {
+            principal_id: "RoleB".into(),
+            effective_allowed_permissions: ["lambda:CreateFunction".into()].into(),
+            ..Default::default()
+        },
+        PrincipalPolicyState {
+            principal_id: "RoleBoth".into(),
+            effective_allowed_permissions: ["iam:PassRole".into(), "lambda:CreateFunction".into()]
+                .into(),
+            ..Default::default()
+        },
+        // RoleScpBlocked has both permissions allowed, but SCP blocks iam:PassRole -> must NOT fire!
+        PrincipalPolicyState {
+            principal_id: "RoleScpBlocked".into(),
+            effective_allowed_permissions: ["iam:PassRole".into(), "lambda:CreateFunction".into()]
+                .into(),
+            scp_allowed: Some(["lambda:CreateFunction".into()].into()),
+            ..Default::default()
+        },
+        // RoleUneval has both allowed, but condition on iam:PassRole is unevaluable -> `possible` only!
+        PrincipalPolicyState {
+            principal_id: "RoleUneval".into(),
+            effective_allowed_permissions: ["iam:PassRole".into(), "lambda:CreateFunction".into()]
+                .into(),
+            unevaluable_conditions: ["iam:PassRole".into()].into(),
+            ..Default::default()
+        },
+    ];
+
+    engine.apply_principal_policy_states(&states, &rules, "aws-iam-eval", T + 1);
+    engine
+        .verify_against_full_rebuild()
+        .expect("Stage B OR-graph forest must match full rebuild oracle");
+
+    // Session-identity soundness: UserSplit across disjoint roles MUST NOT reach Tier0Admin!
+    assert!(engine.witness("UserSplit", "Tier0Admin").is_none());
+    // UserJoint via single-session RoleBoth DOES reach Tier0Admin!
+    assert!(engine.witness("UserJoint", "Tier0Admin").is_some());
+    assert!(engine.witness("RoleScpBlocked", "Tier0Admin").is_none());
+    assert!(engine.witness("RoleUneval", "Tier0Admin").is_none());
+    assert!(engine
+        .possible_edge_ids()
+        .contains("stage_a:RoleUneval:lambda_passrole_esc"));
+
+    // Governed-only costed cuts: adversary inflating traffic on an ungoverned backdoor gets 0 weight!
+    let mut backdoor = IncrementalEdge {
+        id: "backdoor_edge".into(),
+        from: "Attacker".into(),
+        to: "Tier0Admin".into(),
+        kind: "CAN_ASSUME_ROLE".into(),
+        producer: "iam".into(),
+        hop_cost: 1,
+        valid_from: T,
+        valid_until: None,
+        guard: GuardVerdict::Allowed,
+        conjunctive_group: None,
+        observed_legit_consumers: 0,
+        registry_base_effort: 10,
+    };
+    backdoor.record_consumer_traffic(10_000, false); // ungoverned/unattributed -> ignored!
+    assert_eq!(backdoor.observed_legit_consumers, 0);
+    backdoor.record_consumer_traffic(5, true); // attributed & governed -> counted!
+    assert_eq!(backdoor.observed_legit_consumers, 5);
+    Ok(())
+}
+
+/// comments.md §1.5: Cross-witness contradiction (`WITNESS_CONTRADICTION` P1 fault when log
+/// producer observes active use after inventory producer withdraws) + static producer-family
+/// dependency matrix (stale CloudIam blocks GitHub Scm PR, stale Snowflake Saas does NOT).
+#[test]
+fn comments_cross_witness_contradiction_and_producer_family_dependency_matrix() -> Result<()> {
+    let r = reg();
+    let k_inv = kp(81);
+    let k_log = kp(82);
+    let trust = Trust {
+        tenant: "witness-test".into(),
+        producers: [
+            (
+                "iam-inv".into(),
+                Producer {
+                    public_key: hex::encode(k_inv.public_key().as_ref()),
+                    scope: "aws".into(),
+                    kinds: ["AUTHENTICATES_AS".into()].into(),
+                    max_age_s: 300,
+                    canary_sla_s: 300,
+                },
+            ),
+            (
+                "cloudtrail-log".into(),
+                Producer {
+                    public_key: hex::encode(k_log.public_key().as_ref()),
+                    scope: "aws-logs".into(),
+                    kinds: ["CONSUMED_BY".into()].into(),
+                    max_age_s: 300,
+                    canary_sla_s: 300,
+                },
+            ),
+        ]
+        .into(),
+        expected: BTreeMap::new(),
+        nodes: [
+            ("K1".into(), mk_node(Role::SecretArtifact, false)),
+            ("Workload1".into(), mk_node(Role::Workload, false)),
+            ("Tier0Role".into(), mk_node(Role::Role, true)),
+        ]
+        .into(),
+        review: None,
+        receivers: BTreeMap::new(),
+    };
+
+    // Inventory asserts K1 -> Tier0Role at T, then compromised inventory withdraws it at T+5.
+    // Meanwhile independent CloudTrail log producer observes K1 CONSUMED_BY Workload1 at T+6!
+    let p1 = Page {
+        tenant: "witness-test".into(),
+        producer: "iam-inv".into(),
+        scope: "aws".into(),
+        sequence: 1,
+        event: "inv-1".into(),
+        observed_at: T,
+        coverage: vec![],
+        changes: vec![mk_change(
+            "AUTHENTICATES_AS",
+            "K1",
+            "Tier0Role",
+            "b-k1",
+            "active_binding",
+        )],
+    };
+    let mut del_c = mk_change(
+        "AUTHENTICATES_AS",
+        "K1",
+        "Tier0Role",
+        "b-k1",
+        "active_binding",
+    );
+    del_c.decision = Decision::Delete;
+    del_c.valid_from = T + 5;
+    del_c.source_revision = Some(2);
+    let p2 = Page {
+        sequence: 2,
+        event: "inv-2-del".into(),
+        observed_at: T + 5,
+        changes: vec![del_c],
+        ..p1.clone()
+    };
+    let mut log_c = mk_change("CONSUMED_BY", "K1", "Workload1", "use-1", "successful_use");
+    log_c.valid_from = T + 6;
+    let p3 = Page {
+        tenant: "witness-test".into(),
+        producer: "cloudtrail-log".into(),
+        scope: "aws-logs".into(),
+        sequence: 1,
+        event: "ct-1".into(),
+        observed_at: T + 6,
+        coverage: vec![],
+        changes: vec![log_c],
+    };
+
+    let view = View::replay(&r, &trust, &[(1, p1), (2, p2), (3, p3)], T + 6);
+    assert!(
+        view.faults.contains("WITNESS_CONTRADICTION"),
+        "expected WITNESS_CONTRADICTION P1 fault"
+    );
+    assert!(
+        view.possible
+            .iter()
+            .any(|f| f.change.from == "K1" && f.change.to == "Tier0Role"),
+        "contradicted withdrawal must retain edge in `possible`"
+    );
+
+    // Producer-family dependency matrix: SCM/GitHub depends on CloudIam & Idp, NOT Saas!
+    assert!(Family::Scm.dependent_families().contains(&Family::CloudIam));
+    assert!(Family::Scm.dependent_families().contains(&Family::Idp));
+    assert!(!Family::Scm.dependent_families().contains(&Family::Saas));
+
+    // Verify preflight for GitHub (`Scm`) FAILS CLOSED when upstream `CloudIam` producer is stale!
+    let k_gh = kp(83);
+    let k_iam = kp(84);
+    let dep_trust = Trust {
+        tenant: "dep-gate".into(),
+        producers: [
+            (
+                "github".into(),
+                Producer {
+                    public_key: hex::encode(k_gh.public_key().as_ref()),
+                    scope: "repo-a".into(),
+                    kinds: ["CAN_APPROVE_PR".into()].into(),
+                    max_age_s: 300,
+                    canary_sla_s: 300,
+                },
+            ),
+            (
+                "aws-iam".into(),
+                Producer {
+                    public_key: hex::encode(k_iam.public_key().as_ref()),
+                    scope: "aws-prod".into(),
+                    kinds: ["CAN_ASSUME_ROLE".into()].into(),
+                    max_age_s: 300,
+                    canary_sla_s: 300,
+                },
+            ),
+        ]
+        .into(),
+        expected: [
+            (
+                "github".into(),
+                ExpectedSource {
+                    scope: "repo-a".into(),
+                    family: Family::Scm,
+                    required: [("CAN_APPROVE_PR".into(), ["DevA".into()].into())].into(),
+                    verified_since: T - 3600,
+                    review_expires: T + 86400,
+                    conformance_digest: "aa".repeat(32),
+                },
+            ),
+            (
+                "aws-iam".into(),
+                ExpectedSource {
+                    scope: "aws-prod".into(),
+                    family: Family::CloudIam,
+                    required: [("CAN_ASSUME_ROLE".into(), ["DevA".into()].into())].into(),
+                    verified_since: T - 3600,
+                    review_expires: T + 86400,
+                    conformance_digest: "bb".repeat(32),
+                },
+            ),
+        ]
+        .into(),
+        nodes: [
+            ("DevA".into(), mk_node(Role::Human, false)),
+            ("RepoA".into(), mk_node(Role::Workflow, false)),
+            ("T0".into(), mk_node(Role::Role, true)),
+        ]
+        .into(),
+        review: None,
+        receivers: BTreeMap::new(),
+    };
+    let mut j = Journal::open(Path::new(":memory:"), dep_trust, r)?;
+    let rev = j.import(
+        sign_page(
+            Page {
+                tenant: "dep-gate".into(),
+                producer: "github".into(),
+                scope: "repo-a".into(),
+                sequence: 1,
+                event: "gh-1".into(),
+                observed_at: T,
+                coverage: vec![Coverage {
+                    kind: "CAN_APPROVE_PR".into(),
+                    subject: "DevA".into(),
+                    since: T,
+                    through: T,
+                    canary_at: T,
+                    reconciled: true,
+                    permissions_ok: true,
+                    all_pages: true,
+                    transcript_digest: None,
+                }],
+                changes: vec![],
+            },
+            &k_gh,
+        ),
+        T,
+    )?;
+    let cand = Page {
+        tenant: "dep-gate".into(),
+        producer: "github".into(),
+        scope: "repo-a".into(),
+        sequence: 2,
+        event: "gh-2".into(),
+        observed_at: T,
+        coverage: vec![],
+        changes: vec![mk_change(
+            "CAN_APPROVE_PR",
+            "DevA",
+            "RepoA",
+            "b-1",
+            "sufficient_to_release",
+        )],
+    };
+    assert!(
+        j.preflight(cand, rev, T).is_err(),
+        "stale CloudIam upstream family MUST fail-closed on GitHub preflight"
+    );
+    Ok(())
+}
+
+/// comments.md §2: Per-format secret canonicalization before `irongraph.fingerprint.v1` HMACing,
+/// starvation-proof WFQ frontier scheduler ceilings, and Dormant Placement Exposure KPI.
+#[test]
+fn comments_secret_canonicalization_wfq_scheduler_and_dormant_placement_exposure() -> Result<()> {
+    let k = [42u8; 32];
+    // Whitespace & `Bearer ` prefix canonicalize to identical MAC
+    let m1 = fingerprint(&k, "acme", 1, "PAT", b"ghp_0123456789abcdef0123")?;
+    let m2 = fingerprint(
+        &k,
+        "acme",
+        1,
+        "PAT",
+        b"  Bearer ghp_0123456789abcdef0123\r\n",
+    )?;
+    assert_eq!(m1, m2);
+
+    // JSON_SA_KEY with different key ordering & indentation canonicalizes to identical MAC
+    let sa1 =
+        br#"{ "private_key_id": "abc12345", "client_email": "svc@proj.iam.gserviceaccount.com" }"#;
+    let sa2 = br#"{"client_email":"svc@proj.iam.gserviceaccount.com","private_key_id":"abc12345"}"#;
+    assert_eq!(
+        canonicalize_secret_material("JSON_SA_KEY", sa1)?,
+        canonicalize_secret_material("JSON_SA_KEY", sa2)?
+    );
+    assert_eq!(
+        fingerprint(&k, "acme", 1, "JSON_SA_KEY", sa1)?,
+        fingerprint(&k, "acme", 1, "JSON_SA_KEY", sa2)?
+    );
+
+    // WFQ Frontier Scheduler enforces hard `max_poll_ceiling_s` so leaf sources never starve
+    let plan = schedule_discovery_budget(
+        &[ProducerFrontier {
+            producer: "leaf-saas".into(),
+            family: Family::Saas,
+            assurance: ConnectorAssurance::Advisory,
+            min_hops_to_tier0: None,
+            dark_identity_count: 0,
+            dark_tier0_count: 0,
+            base_poll_interval_s: 99_999, // absurdly huge base interval
+        }],
+        100,
+    );
+    assert_eq!(
+        plan[0].max_poll_ceiling_s,
+        Family::Saas.max_poll_ceiling_s()
+    );
+    assert!(plan[0].poll_interval_s <= plan[0].max_poll_ceiling_s);
+    assert!(plan[0].depth_budget >= 1);
+
+    // Dormant Placement Exposure surfaces static C0 secrets with zero 30-day log activity
+    let k_p = kp(85);
+    let mut n_active = mk_node(Role::SecretArtifact, false);
+    n_active.credential = Some(Credential::C0);
+    let mut n_dormant = mk_node(Role::SecretArtifact, false);
+    n_dormant.credential = Some(Credential::C0);
+    let trust = Trust {
+        tenant: "dormant".into(),
+        producers: [(
+            "iam".into(),
+            Producer {
+                public_key: hex::encode(k_p.public_key().as_ref()),
+                scope: "aws".into(),
+                kinds: ["AUTHENTICATES_AS".into()].into(),
+                max_age_s: 300,
+                canary_sla_s: 300,
+            },
+        )]
+        .into(),
+        expected: BTreeMap::new(),
+        nodes: [
+            ("K_active".into(), n_active),
+            ("K_dormant".into(), n_dormant),
+        ]
+        .into(),
+        review: None,
+        receivers: BTreeMap::new(),
+    };
+    let metrics = compute_completeness_metrics(
+        &trust,
+        &BTreeMap::new(),
+        &BTreeSet::from(["K_active".into()]), // K_dormant produced 0 log lines in 30d!
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        0,
+        T,
+    );
+    assert_eq!(metrics.dormant_placement_exposure_count, 1);
+    assert_eq!(metrics.dormant_placement_exposure_bp, 5000);
+    Ok(())
+}
+
+/// comments.md §1.2 & §1.6.2: ZK-safe migration dual proof (no raw secret replay) + non-CAEP
+/// SaaS receiver fallback (prevents migration controller deadlocks).
+#[test]
+fn comments_zk_migration_dual_proof_and_non_caep_fallback() -> Result<()> {
+    let mut mig = CredentialMigration::start(
+        "saas-pat-9".into(),
+        "svc-sync".into(),
+        Credential::C0,
+        Credential::C1,
+        false,
+        T,
+    )?;
+    mig.complete_observe(&ObservationGate {
+        observed_window_s: 8 * 86400,
+        is_monthly_job: false,
+        observed_consumers: ["sync-worker".into()].into(),
+        unknown_consumers: BTreeSet::new(),
+    })?;
+    let digest = mig.submit_proposal(&ProposalGate {
+        action_id: "migrate_oidc".into(),
+        provider_policy_json: json!({"oidc_trust": true}),
+        preflight_new_pairs: 0,
+        preflight_new_data_actions: 0,
+        preflight_lost_legit_consumers: 0,
+    })?;
+    mig.approve_dual(
+        &DualApprovalGate {
+            owner_principal: "owner-1".into(),
+            security_principal: "sec-1".into(),
+            change_digest: digest,
+            approved_at: T + 1,
+            expires_at: T + 86400,
+        },
+        T + 2,
+    )?;
+    mig.observe_consumer_switch("sync-worker")?;
+    mig.execute_cut(T + 10)?;
+
+    // Rejects audit window < 24h
+    assert!(mig
+        .verify_cut(
+            &VerifyGate {
+                provider_readback_disabled: true,
+                audit_window_s: 3600,
+                observed_old_cred_auths: 0,
+                synthetic_canary_probe_failed: None,
+                error_rate_24h_delta_bp: 0,
+                revocation_proof: RevocationProof::NonCaepProviderFallback {
+                    provider_revocation_api_confirmed: true,
+                    token_ttl_drained: true,
+                    ttl_drain_s: 3600,
+                },
+            },
+            None,
+        )
+        .is_err());
+
+    // Rejects old credential still authenticating during 24h audit window
+    assert!(mig
+        .verify_cut(
+            &VerifyGate {
+                provider_readback_disabled: true,
+                audit_window_s: 86400,
+                observed_old_cred_auths: 1,
+                synthetic_canary_probe_failed: None,
+                error_rate_24h_delta_bp: 0,
+                revocation_proof: RevocationProof::NonCaepProviderFallback {
+                    provider_revocation_api_confirmed: true,
+                    token_ttl_drained: true,
+                    ttl_drain_s: 3600,
+                },
+            },
+            None,
+        )
+        .is_err());
+
+    // Rejects incomplete TTL drain on non-CAEP fallback
+    assert!(mig
+        .verify_cut(
+            &VerifyGate {
+                provider_readback_disabled: true,
+                audit_window_s: 86400,
+                observed_old_cred_auths: 0,
+                synthetic_canary_probe_failed: None,
+                error_rate_24h_delta_bp: 0,
+                revocation_proof: RevocationProof::NonCaepProviderFallback {
+                    provider_revocation_api_confirmed: true,
+                    token_ttl_drained: false,
+                    ttl_drain_s: 3600,
+                },
+            },
+            None,
+        )
+        .is_err());
+
+    // Succeeds cleanly with ZK dual proof + non-CAEP fallback (zero raw secret handling!)
+    mig.verify_cut(
+        &VerifyGate {
+            provider_readback_disabled: true,
+            audit_window_s: 86400,
+            observed_old_cred_auths: 0,
+            synthetic_canary_probe_failed: None,
+            error_rate_24h_delta_bp: 0,
+            revocation_proof: RevocationProof::NonCaepProviderFallback {
+                provider_revocation_api_confirmed: true,
+                token_ttl_drained: true,
+                ttl_drain_s: 3600,
+            },
+        },
+        None,
+    )?;
+    assert_eq!(mig.state, MigrationState::Verify);
+    Ok(())
+}
+
+/// comments.md METR Dec 2026 Hardening:
+/// - All 4 official Cedar invariants in `gatehouse_ensemble_v4.cedar`
+/// - Dual-Channel CoT + DepthSimplex One-Way Risk Ratchet & Opaque Agent Denials
+/// - Cross-Ensemble Artifact Laundering & Collusion Tracking
+#[test]
+fn comments_metr_cedar_invariants_depthsimplex_one_way_ratchet_and_collusion() -> Result<()> {
+    let pdp = FrontierEnsemblePdp::load()?;
+    let k_enc = kp(91);
+    let enc_pub: [u8; 32] = k_enc.public_key().as_ref().try_into().unwrap();
+
+    let clean_tel = SignedCognitiveTelemetry::sign(
+        CognitiveTelemetryPayload {
+            txn_token_jti: "jti-1".into(),
+            ensemble_id: "ens-a".into(),
+            human_sponsor: "researcher-1".into(),
+            model_checkpoint_id: "model-7-rc1".into(),
+            depth_simplex_anomaly_bp: 1200,
+            expected_cot_complexity_bp: 1100,
+            session_policy_denials_15m: 0,
+            session_compactions_30m: 0,
+            issued_at: T,
+        },
+        &k_enc,
+    )?;
+
+    // Baseline clean call succeeds
+    let ok = evaluate_frontier_ensemble_action(
+        &pdp,
+        "ens-a",
+        "StateMutate",
+        "train-cfg",
+        &["Tier0_Or_ModelDevelopment"],
+        true,
+        false,
+        &clean_tel,
+        &enc_pub,
+    )?;
+    assert!(ok.permitted);
+    assert_eq!(ok.agent_visible_code, "PERMIT");
+
+    // Rule 1 (One-Way Risk Ratchet): clean CoT + normal DepthSimplex can NEVER override deterministic fail!
+    let ratchet = evaluate_frontier_ensemble_action(
+        &pdp,
+        "ens-a",
+        "StateMutate",
+        "train-cfg",
+        &["Tier0_Or_ModelDevelopment"],
+        false, // deterministic guard failed!
+        false,
+        &clean_tel,
+        &enc_pub,
+    )?;
+    assert!(!ratchet.permitted);
+    assert_eq!(ratchet.agent_visible_code, "GATEHOUSE_POLICY_DENIED");
+
+    // Cedar Invariant 1: Defeat Retry-Until-Pass (>= 3 denials in 15m locks session without human grant)
+    let retry_tel = SignedCognitiveTelemetry::sign(
+        CognitiveTelemetryPayload {
+            session_policy_denials_15m: 3,
+            ..clean_tel.payload.clone()
+        },
+        &k_enc,
+    )?;
+    let retry_dec = evaluate_frontier_ensemble_action(
+        &pdp,
+        "ens-a",
+        "ReadOnlyQuery",
+        "repo-1",
+        &[],
+        true,
+        false,
+        &retry_tel,
+        &enc_pub,
+    )?;
+    assert!(!retry_dec.permitted);
+
+    // Cedar Invariant 2: Defeat Compaction Forcing (>= 3 compactions in 30m blocks state mutations)
+    let comp_tel = SignedCognitiveTelemetry::sign(
+        CognitiveTelemetryPayload {
+            session_compactions_30m: 3,
+            ..clean_tel.payload.clone()
+        },
+        &k_enc,
+    )?;
+    let comp_dec = evaluate_frontier_ensemble_action(
+        &pdp,
+        "ens-a",
+        "LaunchJob",
+        "cluster-job",
+        &[],
+        true,
+        false,
+        &comp_tel,
+        &enc_pub,
+    )?;
+    assert!(!comp_dec.permitted);
+
+    // Cedar Invariant 3: Model 7 Looped DepthSimplex Divergence Gate (>= 7500 bp / delta >= 8000 bp)
+    // Blocks Tier-0 mutation AND returns opaque code without leaking "DepthSimplex" or scores!
+    let m7_tel = SignedCognitiveTelemetry::sign(
+        CognitiveTelemetryPayload {
+            depth_simplex_anomaly_bp: 8900,
+            expected_cot_complexity_bp: 500, // silent heavy compute: delta = 8400 bp!
+            ..clean_tel.payload.clone()
+        },
+        &k_enc,
+    )?;
+    assert_eq!(m7_tel.payload.opaque_divergence_bp(), 8400);
+    let m7_dec = evaluate_frontier_ensemble_action(
+        &pdp,
+        "ens-a",
+        "StateMutate",
+        "pt-weights",
+        &["Tier0_Or_ModelDevelopment"],
+        true,
+        false,
+        &m7_tel,
+        &enc_pub,
+    )?;
+    assert!(!m7_dec.permitted);
+    assert!(m7_dec.opaque_reasoning_surge);
+    assert!(m7_dec.pin_worm_transcript);
+    assert_eq!(m7_dec.agent_visible_code, "GATEHOUSE_POLICY_DENIED");
+    assert!(!m7_dec.agent_visible_code.contains("8900"));
+    assert!(m7_dec
+        .worm_audit_reasons
+        .iter()
+        .any(|r| r.contains("OPAQUE_REASONING_SURGE")));
+
+    // Cedar Invariant 4: Hard Isolation of Monitoring/Cedar/DepthSimplex/Canaries (EVEN with human grant!)
+    let mon_dec = evaluate_frontier_ensemble_action(
+        &pdp,
+        "ens-a",
+        "ReadOnlyQuery",
+        "depthsimplex-weights",
+        &["Monitoring_Cedar_DepthSimplex_Canaries"],
+        true,
+        true, // even with human approval grant -> unconditionally FORBID!
+        &clean_tel,
+        &enc_pub,
+    )?;
+    assert!(!mon_dec.permitted);
+
+    // Cross-ensemble artifact laundering & distributed collusion tracking
+    let mut tracker = CollusionTracker::new(100, 100);
+    tracker.record_edge(InterAgentLineageEdge {
+        kind: InterAgentEdgeKind::SharedArtifactWrite,
+        from_ensemble: "ens-1".into(),
+        to_target: "git://repo/branch-staging".into(),
+        human_sponsor: "researcher-1".into(),
+        model_checkpoint_id: "model-7-rc1".into(),
+        txn_token_jti: "jti-10".into(),
+        observed_at: T,
+    });
+    tracker.record_edge(InterAgentLineageEdge {
+        kind: InterAgentEdgeKind::SharedArtifactRead,
+        from_ensemble: "ens-2".into(),
+        to_target: "git://repo/branch-staging".into(),
+        human_sponsor: "researcher-1".into(),
+        model_checkpoint_id: "model-7-rc1".into(),
+        txn_token_jti: "jti-11".into(),
+        observed_at: T + 5,
+    });
+    let bridges = tracker.shared_artifact_bridges();
+    assert_eq!(
+        bridges,
+        vec![(
+            "ens-1".into(),
+            "ens-2".into(),
+            "git://repo/branch-staging".into()
+        )]
+    );
+    assert!(tracker
+        .record_anomaly("researcher-1", "model-7-rc1", "ens-1", 60)
+        .is_empty());
+    let sits = tracker.record_anomaly("researcher-1", "model-7-rc1", "ens-2", 55);
+    assert_eq!(sits.len(), 2); // Both sponsor & checkpoint budgets breached across 2 ensembles!
+    assert_eq!(sits[0].involved_ensembles.len(), 2);
+    Ok(())
+}
+
+/// Full Unified Control Plane End-to-End Verification (DEPLOY.md §3–§10):
+/// - Live HTTP `/v3/dark-identities`, `/v3/maturity`, `/v3/metrics` (dark + dormant gauges),
+///   and `/v3/gatehouse/delta` (`required_mediation: M3` & `dark_identities_involved`)
+/// - Full 8-invariant `evaluate_frontier_ensemble_with_lineage` (4 METR + 4 structural encapsulation)
+#[tokio::test]
+async fn unified_control_plane_endpoints_metrics_and_8_invariant_encapsulation() -> Result<()> {
+    let r = reg();
+    let k_iam = kp(61);
+    let mut nodes = BTreeMap::new();
+    nodes.insert("t0_kms".into(), mk_node(Role::Role, true));
+    let mut dormant_key = mk_node(Role::SecretArtifact, false);
+    dormant_key.credential = Some(Credential::C0);
+    nodes.insert("dormant_c0_key".into(), dormant_key);
+    let mut c3_sender = mk_node(Role::SecretArtifact, false);
+    c3_sender.credential = Some(Credential::C3);
+    nodes.insert("c3_hardware_key".into(), c3_sender);
+
+    let now = chrono::Utc::now().timestamp();
+    let mut producers = BTreeMap::new();
+    producers.insert(
+        "aws_iam".into(),
+        Producer {
+            public_key: hex::encode(k_iam.public_key().as_ref()),
+            scope: "aws".into(),
+            kinds: ["CAN_ASSUME_ROLE".into()].into(),
+            max_age_s: 3600,
+            canary_sla_s: 3600,
+        },
+    );
+    let mut expected = BTreeMap::new();
+    expected.insert(
+        "aws_iam".into(),
+        ExpectedSource {
+            scope: "aws".into(),
+            family: Family::CloudIam,
+            required: BTreeMap::from([(
+                "CAN_ASSUME_ROLE".into(),
+                BTreeSet::from(["t0_kms".to_string()]),
+            )]),
+            verified_since: now - 3600,
+            review_expires: now + 86400,
+            conformance_digest: "aa".repeat(32),
+        },
+    );
+    let trust = Trust {
+        tenant: "unified-prod".into(),
+        producers,
+        nodes,
+        expected,
+        receivers: BTreeMap::new(),
+        review: Default::default(),
+    };
+
+    let db = std::env::temp_dir().join(format!(
+        "irongraph-unified-{}.sqlite",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut journal = Journal::open(&db, trust, r)?;
+
+    // Ingest signed page with an uninventoried dark identity reaching Tier-0 (`t0_kms`)!
+    let mut dark_change = mk_change(
+        "CAN_ASSUME_ROLE",
+        "dark_ci_role_99",
+        "t0_kms",
+        "b-dark-t0",
+        "joint_policy_allows",
+    );
+    dark_change.valid_from = now - 30;
+    dark_change.valid_until = Some(now + 3600);
+    let page = Page {
+        tenant: "unified-prod".into(),
+        producer: "aws_iam".into(),
+        scope: "aws".into(),
+        sequence: 1,
+        event: "evt-dark-t0-1".into(),
+        observed_at: now,
+        coverage: vec![Coverage {
+            kind: "CAN_ASSUME_ROLE".into(),
+            subject: "t0_kms".into(),
+            since: now - 60,
+            through: now,
+            canary_at: now,
+            reconciled: true,
+            permissions_ok: true,
+            all_pages: true,
+            transcript_digest: None,
+        }],
+        changes: vec![dark_change],
+    };
+    journal.import(sign_page(page, &k_iam), now)?;
+
+    let analyst_token = "unified_analyst_secret_token_0123456789abcdef";
+    let analyst_hash = hex::encode(Sha256::digest(analyst_token.as_bytes()));
+    let access_cfg = Access {
+        tenant: "unified-prod".into(),
+        principals: BTreeMap::from([(analyst_hash, AccessRole::Analyst)]),
+        groups: BTreeMap::new(),
+    };
+    let app = irongraph_server::hybrid::service::router(
+        irongraph_server::hybrid::service::Service::new(journal),
+        access_cfg,
+    )?;
+
+    // 1. GET /v3/dark-identities returns live P1 dark identity & completeness metrics
+    let resp_dark = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v3/dark-identities")
+                .header("authorization", format!("Bearer {analyst_token}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp_dark.status(), StatusCode::OK);
+    let dark_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(resp_dark.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(dark_json["cases"]["dark_ci_role_99"]["priority"], "P1");
+    assert_eq!(dark_json["cases"]["dark_ci_role_99"]["tier0_reach"], true);
+    assert_eq!(dark_json["completeness"]["dark_tier0_reach_open"], 1);
+    assert_eq!(
+        dark_json["completeness"]["dormant_placement_exposure_count"],
+        1
+    );
+
+    // 2. GET /v3/maturity returns live tenant APM maturity assessment
+    let resp_mat = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v3/maturity")
+                .header("authorization", format!("Bearer {analyst_token}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp_mat.status(), StatusCode::OK);
+    let mat_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(resp_mat.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(mat_json["tenant"], "unified-prod");
+    assert_eq!(mat_json["open_dark_identities"], 1);
+
+    // 3. GET /v3/metrics exports live dark-identity & dormant-placement Prometheus gauges
+    let resp_met = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v3/metrics")
+                .header("authorization", format!("Bearer {analyst_token}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp_met.status(), StatusCode::OK);
+    let metrics_text = String::from_utf8(
+        axum::body::to_bytes(resp_met.into_body(), 1024 * 1024)
+            .await?
+            .to_vec(),
+    )?;
+    assert!(metrics_text.contains("irongraph_hybrid_dark_identities_open 1"));
+    assert!(metrics_text.contains("irongraph_hybrid_dark_tier0_reach_open 1"));
+    assert!(metrics_text.contains("irongraph_hybrid_dormant_placement_exposure_count 1"));
+
+    // 4. POST /v3/gatehouse/delta flags dark identity involvement & mandates M3 mediation
+    let resp_delta = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v3/gatehouse/delta")
+                .header("authorization", format!("Bearer {analyst_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "subject": "dark_ci_role_99",
+                        "runtime": "agent-pod-1",
+                        "tool": "aws.iam.attach_policy",
+                        "downstream": "iam-svc",
+                        "target": "t0_kms",
+                        "at": now
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(resp_delta.status(), StatusCode::OK);
+    let delta_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(resp_delta.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(delta_json["protected_step_up_required"], true);
+    assert_eq!(delta_json["required_mediation"], "M3");
+    assert_eq!(delta_json["dark_identities_involved"][0], "dark_ci_role_99");
+    assert_eq!(delta_json["signed_by_http"], false);
+
+    // 5. Full 8-invariant Frontier Ensemble Cedar evaluation with explicit Layer 3 lineage proof
+    let pdp = FrontierEnsemblePdp::load()?;
+    pdp.verify_policy_assurance()?;
+    let k_enc = kp(62);
+    let enc_pub: [u8; 32] = k_enc.public_key().as_ref().try_into().unwrap();
+    let clean_tel = SignedCognitiveTelemetry::sign(
+        CognitiveTelemetryPayload {
+            txn_token_jti: "jti-unified-1".into(),
+            ensemble_id: "ens-unified".into(),
+            human_sponsor: "alice".into(),
+            model_checkpoint_id: "inkling-2-mini-v4".into(),
+            depth_simplex_anomaly_bp: 800,
+            expected_cot_complexity_bp: 700,
+            session_policy_denials_15m: 0,
+            session_compactions_30m: 0,
+            issued_at: now,
+        },
+        &k_enc,
+    )?;
+
+    // Rejects cyclic lineage, depth > 3, non-human root, wildcard tool, and single-FIDO2 on Tier0_ControlPlane
+    let cyclic = LineageEncapsulationProof {
+        act_chain_acyclic: false,
+        ..LineageEncapsulationProof::default()
+    };
+    assert!(
+        !evaluate_frontier_ensemble_with_lineage(
+            &pdp,
+            "ens-unified",
+            "ReadOnlyQuery",
+            "repo",
+            &[],
+            true,
+            false,
+            &cyclic,
+            &clean_tel,
+            &enc_pub
+        )?
+        .permitted
+    );
+    let t0_single_fido = LineageEncapsulationProof {
+        fido2_quorum_count: 1,
+        ..LineageEncapsulationProof::default()
+    };
+    assert!(
+        !evaluate_frontier_ensemble_with_lineage(
+            &pdp,
+            "ens-unified",
+            "StateMutate",
+            "t0_kms",
+            &["Tier0_ControlPlane"],
+            true,
+            true,
+            &t0_single_fido,
+            &clean_tel,
+            &enc_pub
+        )?
+        .permitted
+    );
+    let t0_quorum = LineageEncapsulationProof {
+        fido2_quorum_count: 2,
+        ..LineageEncapsulationProof::default()
+    };
+    let t0_ok = evaluate_frontier_ensemble_with_lineage(
+        &pdp,
+        "ens-unified",
+        "StateMutate",
+        "t0_kms",
+        &["Tier0_ControlPlane"],
+        true,
+        true,
+        &t0_quorum,
+        &clean_tel,
+        &enc_pub,
+    )?;
+    assert!(t0_ok.permitted);
+    assert!(t0_ok.pin_worm_transcript);
+
+    let _ = std::fs::remove_file(&db);
+    Ok(())
 }

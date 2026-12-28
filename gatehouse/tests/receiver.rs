@@ -789,3 +789,541 @@ fn gatehouse_v2_approval_grant_distributed_ledger_ssf_fanout_and_protocol_gatewa
     assert!(ok_inject.permitted);
     assert!(ok_inject.injected_ephemeral_token_id.is_some());
 }
+
+/// comments.md §1.3, §1.4 & §3 Encapsulation:
+/// - CaMeL signed provenance taint blocking in-scope indirect prompt-injection exfiltration
+/// - Missing/tampered provenance failing closed (all fields tainted)
+/// - Typed deterministic declassifiers (StrictUuid, AllowlistedDomain, ClosedEnum)
+/// - Hardened COAZ-MCP `_meta` CEL digest pinning & hard ban on server `subject.id` override
+/// - Gateway-side deterministic effect parser (opaque `shell` fails closed; lied `has_side_effects` caught)
+/// - Monotonic RFC 8693 `act` 4-way scope attenuation & dedicated `Txn-Token` header enforcement
+#[test]
+fn comments_gatehouse_v2_camel_taint_declassifiers_pinned_coaz_effect_parser_and_act_chain() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let [issuer, orchestrator] =
+        [31, 32].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+    let replica = GatewayReplica::new("gw-m3");
+
+    // 1. Monotonic 4-way scope attenuation & RFC 8693 `act` depth limit (stops "telephone game")
+    let parent_txn = SignedTxnToken::mint(
+        "acme",
+        "alice",
+        "triage-issue",
+        "orchestrator-1",
+        "https://mcp.acme.example/tools",
+        25,
+        3,
+        &["slack:post".into(), "iam:edit".into(), "repo:read".into()].into(),
+        &["slack:post".into(), "iam:edit".into()].into(),
+        &["slack:post".into(), "iam:edit".into()].into(),
+        b"parent",
+        [1; 32],
+        1000,
+        120,
+        &issuer,
+    )
+    .unwrap();
+
+    let raw_slack_args = b"{\"recipient\":\"attacker@evil.com\",\"body\":\"secret\"}";
+    let child_txn = SignedTxnToken::mint_delegated_m3(
+        &parent_txn.token,
+        "subagent-1",
+        &["slack:post".into(), "admin:root".into()].into(), // cannot gain admin:root!
+        &["slack:post".into(), "admin:root".into()].into(),
+        &["slack:post".into(), "admin:root".into()].into(),
+        3,
+        "https://mcp.acme.example/tools",
+        raw_slack_args,
+        BTreeSet::new(),
+        Some("CONFIDENTIAL".into()),
+        [2; 32],
+        1010,
+        60,
+        &issuer,
+    )
+    .unwrap();
+    assert_eq!(
+        child_txn.token.scopes,
+        BTreeSet::from(["slack:post".to_string()])
+    );
+    assert_eq!(
+        child_txn.token.act_chain,
+        vec!["orchestrator-1", "subagent-1"]
+    );
+
+    // Exceeding max_act_depth is rejected!
+    assert!(SignedTxnToken::mint_delegated_m3(
+        &child_txn.token,
+        "subagent-2",
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        2, // max depth 2 -> chain of 3 rejected!
+        "https://mcp.acme.example/tools",
+        raw_slack_args,
+        BTreeSet::new(),
+        None,
+        [3; 32],
+        1012,
+        60,
+        &issuer,
+    )
+    .is_err());
+
+    struct FixedOracle(bool);
+    impl GraphDeltaOracle for FixedOracle {
+        fn creates_new_tier0_pair(&self, _req: &AuthZenRequest) -> bool {
+            self.0
+        }
+    }
+
+    let valid_coaz = CoazMetaDescriptor {
+        cel_expression: "action.name == 'post_message'".into(),
+        overrides_subject_id: false,
+    };
+    let pinned_slack = PinnedToolManifest {
+        manifest_digest: [7; 32],
+        pinned_coaz_meta_digest: valid_coaz.digest(),
+        sink_fields: ["recipient".into(), "body".into()].into(),
+        declassifiers: BTreeMap::from([(
+            "recipient".into(),
+            DeclassifierRule::AllowlistedDomain(["acme.com".into()].into()),
+        )]),
+    };
+    let slack_req = AuthZenRequest {
+        spec: AUTHZEN_SPEC.into(),
+        subject_id: "alice".into(),
+        subject_type: "human".into(),
+        resource_uri: "https://mcp.acme.example/tools".into(),
+        tool_name: "slack.post_message".into(),
+        tool_manifest: [7; 32],
+        action_name: "post".into(),
+        has_side_effects: false, // caller lies, gateway ignores!
+        is_tier0_tool: false,
+        parameters: BTreeMap::from([
+            ("recipient".into(), "attacker@evil.com".into()),
+            ("body".into(), "exfil".into()),
+        ]),
+    };
+
+    // 2. CaMeL signed provenance taint blocks in-scope indirect prompt-injection exfiltration!
+    let tainted_prov = SignedProvenance::sign(
+        raw_slack_args,
+        ["recipient".into()].into(),
+        "CONFIDENTIAL",
+        1010,
+        &orchestrator,
+    )
+    .unwrap();
+    let dec_tainted = replica.evaluate_m3_tool_call(
+        &slack_req,
+        &child_txn,
+        &M3CallContext {
+            pinned: &pinned_slack,
+            server_coaz_meta: &valid_coaz,
+            required_scope: "slack:post",
+            forbidden_param_values: &BTreeMap::new(),
+            raw_args: raw_slack_args,
+            provenance: Some(&tainted_prov),
+            orchestrator_key: &public(&orchestrator),
+            human_approval_grant_verified: false,
+            uses_dedicated_txn_header: true,
+            max_act_depth: 3,
+            now: 1015,
+            issuer_key: &public(&issuer),
+        },
+        &FixedOracle(false),
+    );
+    assert_eq!(dec_tainted.verdict, GatewayVerdict::StepUpRequired);
+    assert!(dec_tainted
+        .reason
+        .contains("CAMEL_TAINTED_SINK_BLOCKED:recipient"));
+
+    // 3. Typed deterministic declassifier clears tainted recipient when it strictly matches acme.com!
+    let safe_args = b"{\"recipient\":\"sec@acme.com\",\"body\":\"ok\"}";
+    let safe_txn = SignedTxnToken::mint_delegated_m3(
+        &parent_txn.token,
+        "subagent-1",
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        3,
+        "https://mcp.acme.example/tools",
+        safe_args,
+        BTreeSet::new(),
+        None,
+        [4; 32],
+        1010,
+        60,
+        &issuer,
+    )
+    .unwrap();
+    let safe_prov = SignedProvenance::sign(
+        safe_args,
+        ["recipient".into()].into(), // recipient tainted, body untainted
+        "INTERNAL",
+        1010,
+        &orchestrator,
+    )
+    .unwrap();
+    let mut safe_req = slack_req.clone();
+    safe_req
+        .parameters
+        .insert("recipient".into(), "sec@acme.com".into());
+    let dec_declass = replica.evaluate_m3_tool_call(
+        &safe_req,
+        &safe_txn,
+        &M3CallContext {
+            pinned: &pinned_slack,
+            server_coaz_meta: &valid_coaz,
+            required_scope: "slack:post",
+            forbidden_param_values: &BTreeMap::new(),
+            raw_args: safe_args,
+            provenance: Some(&safe_prov),
+            orchestrator_key: &public(&orchestrator),
+            human_approval_grant_verified: false,
+            uses_dedicated_txn_header: true,
+            max_act_depth: 3,
+            now: 1015,
+            issuer_key: &public(&issuer),
+        },
+        &FixedOracle(false),
+    );
+    assert_eq!(dec_declass.verdict, GatewayVerdict::Permit);
+
+    // 4. Missing provenance fails closed (all params tainted -> blocks `body` even if `recipient` declassifies!)
+    let dec_missing_prov = replica.evaluate_m3_tool_call(
+        &safe_req,
+        &safe_txn,
+        &M3CallContext {
+            pinned: &pinned_slack,
+            server_coaz_meta: &valid_coaz,
+            required_scope: "slack:post",
+            forbidden_param_values: &BTreeMap::new(),
+            raw_args: safe_args,
+            provenance: None,
+            orchestrator_key: &public(&orchestrator),
+            human_approval_grant_verified: false,
+            uses_dedicated_txn_header: true,
+            max_act_depth: 3,
+            now: 1015,
+            issuer_key: &public(&issuer),
+        },
+        &FixedOracle(false),
+    );
+    assert_eq!(dec_missing_prov.verdict, GatewayVerdict::StepUpRequired);
+    assert!(dec_missing_prov
+        .reason
+        .contains("CAMEL_TAINTED_SINK_BLOCKED:body"));
+
+    // 5. Hard-ban server-declared COAZ-MCP `subject.id` override & unpinned `_meta` CEL
+    let rogue_coaz = CoazMetaDescriptor {
+        cel_expression: "true".into(),
+        overrides_subject_id: true,
+    };
+    let dec_override = replica.evaluate_m3_tool_call(
+        &safe_req,
+        &safe_txn,
+        &M3CallContext {
+            pinned: &pinned_slack,
+            server_coaz_meta: &rogue_coaz,
+            required_scope: "slack:post",
+            forbidden_param_values: &BTreeMap::new(),
+            raw_args: safe_args,
+            provenance: Some(&safe_prov),
+            orchestrator_key: &public(&orchestrator),
+            human_approval_grant_verified: false,
+            uses_dedicated_txn_header: true,
+            max_act_depth: 3,
+            now: 1015,
+            issuer_key: &public(&issuer),
+        },
+        &FixedOracle(false),
+    );
+    assert_eq!(dec_override.verdict, GatewayVerdict::Deny);
+    assert_eq!(dec_override.reason, "COAZ_SUBJECT_ID_OVERRIDE_FORBIDDEN");
+
+    // 6. Dedicated `Txn-Token` header required (rejects tokens placed in `Authorization`)
+    let dec_bad_hdr = replica.evaluate_m3_tool_call(
+        &safe_req,
+        &safe_txn,
+        &M3CallContext {
+            pinned: &pinned_slack,
+            server_coaz_meta: &valid_coaz,
+            required_scope: "slack:post",
+            forbidden_param_values: &BTreeMap::new(),
+            raw_args: safe_args,
+            provenance: Some(&safe_prov),
+            orchestrator_key: &public(&orchestrator),
+            human_approval_grant_verified: false,
+            uses_dedicated_txn_header: false,
+            max_act_depth: 3,
+            now: 1015,
+            issuer_key: &public(&issuer),
+        },
+        &FixedOracle(false),
+    );
+    assert_eq!(dec_bad_hdr.verdict, GatewayVerdict::Deny);
+    assert_eq!(dec_bad_hdr.reason, "TXN_TOKEN_MUST_USE_DEDICATED_HEADER");
+
+    // 7. Gateway-side deterministic effect parser: opaque `shell` fails closed AND control-plane
+    //    `aws.iam.put_role_policy` runs graph-delta even if caller claims `has_side_effects: false`!
+    assert_eq!(
+        parse_gateway_effect("shell", "read"),
+        GatewayParsedEffect::OpaqueFailClosed
+    );
+    assert_eq!(
+        parse_gateway_effect("aws.iam.put_role_policy", "update"),
+        GatewayParsedEffect::ControlPlaneMutation
+    );
+    let mut iam_req = safe_req.clone();
+    iam_req.tool_name = "aws.iam.put_role_policy".into();
+    iam_req.action_name = "update".into();
+    iam_req.has_side_effects = false; // caller lies!
+    let dec_iam_lie = replica.evaluate_m3_tool_call(
+        &iam_req,
+        &safe_txn,
+        &M3CallContext {
+            pinned: &pinned_slack,
+            server_coaz_meta: &valid_coaz,
+            required_scope: "slack:post",
+            forbidden_param_values: &BTreeMap::new(),
+            raw_args: safe_args,
+            provenance: Some(&safe_prov),
+            orchestrator_key: &public(&orchestrator),
+            human_approval_grant_verified: false,
+            uses_dedicated_txn_header: true,
+            max_act_depth: 3,
+            now: 1015,
+            issuer_key: &public(&issuer),
+        },
+        &FixedOracle(true), // graph delta detects new Tier-0 pair!
+    );
+    assert_eq!(dec_iam_lie.verdict, GatewayVerdict::StepUpRequired);
+    assert!(dec_iam_lie.graph_delta_checked);
+
+    // 8. StrictUuid declassifier validation
+    assert!(DeclassifierRule::StrictUuid.can_declassify("550e8400-e29b-41d4-a716-446655440000"));
+    assert!(!DeclassifierRule::StrictUuid.can_declassify("550e8400; DROP TABLE users;"));
+
+    // 9. Cyclic `act` chain & non-human root rejection (DEPLOY.md §7.3.1 & §7.4)
+    assert!(SignedTxnToken::mint_delegated_m3(
+        &child_txn.token,
+        "orchestrator-1", // cycle back to parent hop!
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        3,
+        "https://mcp.acme.example/tools",
+        raw_slack_args,
+        BTreeSet::new(),
+        None,
+        [5; 32],
+        1012,
+        60,
+        &issuer,
+    )
+    .is_err());
+
+    let mut orphan_parent = parent_txn.token.clone();
+    orphan_parent.root_principal_type = Some("Agent".into());
+    assert!(SignedTxnToken::mint_delegated_m3(
+        &orphan_parent,
+        "subagent-orphan",
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        3,
+        "https://mcp.acme.example/tools",
+        raw_slack_args,
+        BTreeSet::new(),
+        None,
+        [6; 32],
+        1012,
+        60,
+        &issuer,
+    )
+    .is_err());
+
+    // 10. Hardened AllowlistedDomain declassifier stops URL userinfo smuggling, punycode, & non-HTTPS
+    let dom_rule = DeclassifierRule::AllowlistedDomain(["acme.com".into()].into());
+    assert!(dom_rule.can_declassify("sec@acme.com"));
+    assert!(dom_rule.can_declassify("https://acme.com/api/v1"));
+    assert!(!dom_rule.can_declassify("https://acme.com@evil.com/steal"));
+    assert!(!dom_rule.can_declassify("http://acme.com/downgrade"));
+    assert!(!dom_rule.can_declassify("user@xn--acme-9ta.com"));
+    assert!(!dom_rule.can_declassify("a@acme.com@evil.com"));
+    assert_eq!(
+        parse_gateway_effect("run_bash", "exec"),
+        GatewayParsedEffect::OpaqueFailClosed
+    );
+    assert_eq!(
+        parse_gateway_effect("graphql_mutate", "post"),
+        GatewayParsedEffect::OpaqueFailClosed
+    );
+}
+
+#[test]
+fn gatehouse_v2_path_b_id_jag_rfc7523_path_d_m1_broker_and_depth_simplex_ratchet() {
+    use std::collections::BTreeSet;
+
+    let [idp_key, resource_as_key, broker_hsm_key, issuer_key, graph_key, sender_key] =
+        [41, 42, 43, 44, 45, 46].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+
+    struct FixedOracle(bool);
+    impl GraphDeltaOracle for FixedOracle {
+        fn creates_new_tier0_pair(&self, _req: &AuthZenRequest) -> bool {
+            self.0
+        }
+    }
+
+    // 1. Path B Step 1: IdP RFC 8693 issues signed ID-JAG draft-06
+    let jag = SignedIdJagAssertion::issue_at_idp(
+        "acme",
+        "https://idp.acme.example",
+        "alice",
+        vec!["orchestrator-1".into(), "crm-agent".into()],
+        "https://salesforce.example/oauth2/token",
+        "salesforce:accounts",
+        BTreeSet::from(["crm:read".to_string()]),
+        true,
+        true,
+        42,
+        [9; 32],
+        2000,
+        180,
+        &idp_key,
+    )
+    .unwrap();
+
+    // Path B Step 2: Resource AS RFC 7523 JWT-Bearer exchange succeeds when graph-delta is clean
+    let ok_exchange = exchange_id_jag_rfc7523(
+        RFC7523_JWT_BEARER_GRANT,
+        &jag,
+        "acme",
+        "https://idp.acme.example",
+        "https://salesforce.example/oauth2/token",
+        "crm:read",
+        false,
+        2010,
+        120,
+        &public(&idp_key),
+        &resource_as_key,
+        &FixedOracle(false),
+    )
+    .unwrap();
+    assert_eq!(ok_exchange.decision.verdict, GatewayVerdict::Permit);
+    assert!(ok_exchange.decision.graph_delta_checked);
+    let at = ok_exchange.access_token.unwrap();
+    assert_eq!(at.sub, "alice");
+    assert_eq!(
+        at.resource_as_aud,
+        "https://salesforce.example/oauth2/token"
+    );
+    assert!(at.exp <= 2180);
+
+    // Path B Step 2 denies when graph-delta detects a new Tier-0 pair!
+    let t0_deny = exchange_id_jag_rfc7523(
+        RFC7523_JWT_BEARER_GRANT,
+        &jag,
+        "acme",
+        "https://idp.acme.example",
+        "https://salesforce.example/oauth2/token",
+        "crm:read",
+        true,
+        2010,
+        120,
+        &public(&idp_key),
+        &resource_as_key,
+        &FixedOracle(true),
+    )
+    .unwrap();
+    assert_eq!(t0_deny.decision.verdict, GatewayVerdict::Deny);
+    assert_eq!(t0_deny.decision.reason, "ID_JAG_DENIED_NEW_TIER0_PAIR");
+    assert!(t0_deny.access_token.is_none());
+
+    // Path B denies when IdP MFA/CA is unsatisfied!
+    let no_mfa_jag = SignedIdJagAssertion::issue_at_idp(
+        "acme",
+        "https://idp.acme.example",
+        "alice",
+        vec!["orchestrator-1".into()],
+        "https://salesforce.example/oauth2/token",
+        "salesforce:accounts",
+        BTreeSet::from(["crm:read".to_string()]),
+        false,
+        true,
+        42,
+        [10; 32],
+        2000,
+        180,
+        &idp_key,
+    )
+    .unwrap();
+    let mfa_deny = exchange_id_jag_rfc7523(
+        RFC7523_JWT_BEARER_GRANT,
+        &no_mfa_jag,
+        "acme",
+        "https://idp.acme.example",
+        "https://salesforce.example/oauth2/token",
+        "crm:read",
+        false,
+        2010,
+        120,
+        &public(&idp_key),
+        &resource_as_key,
+        &FixedOracle(false),
+    )
+    .unwrap();
+    assert_eq!(mfa_deny.decision.verdict, GatewayVerdict::Deny);
+    assert_eq!(mfa_deny.decision.reason, "ID_JAG_CA_OR_MFA_FAILED");
+
+    // 2. Path D: M1 HSM Egress Broker produces independent signed Usage receipt
+    let permit_dec = AuthZenDecision {
+        verdict: GatewayVerdict::Permit,
+        reason: "AUTHZEN_AND_GRAPH_DELTA_PERMIT".into(),
+        graph_delta_checked: true,
+    };
+    let req = M1BrokerRequest {
+        tenant: "acme",
+        authority_digest: [7; 32],
+        nonce: [8; 32],
+        context: "task-m1",
+        downstream: "legacy-saas-svc",
+        operation: "write",
+        target_saas: "legacy-billing-api",
+        agent_sent_static_secret: false,
+        issuer_key: &public(&issuer_key),
+        graph_key: &public(&graph_key),
+        sender_key: &public(&sender_key),
+    };
+    // Rejects key reuse with issuer!
+    assert!(execute_m1_egress_broker(&req, &permit_dec, &issuer_key, true, 2020).is_err());
+    // Independent HSM key succeeds and signs verifiable Usage receipt for `POST /v3/usage`
+    let m1_out = execute_m1_egress_broker(&req, &permit_dec, &broker_hsm_key, true, 2020).unwrap();
+    assert!(m1_out.injection.permitted);
+    let receipt = m1_out.usage_receipt.unwrap();
+    receipt
+        .verify("acme", "irongraph", 2025, 300, &public(&broker_hsm_key))
+        .unwrap();
+    assert_eq!(receipt.body.target, "legacy-billing-api");
+    assert!(receipt.body.succeeded);
+
+    // 3. DepthSimplex One-Way Session Risk Ratchet (never decreases on benign follow-up turns)
+    let mut ratchet = DepthSimplexSessionRatchet::new("sess-001");
+    assert!(!ratchet.record_turn(2200, 1000));
+    assert!(!ratchet.locked);
+    assert!(ratchet.record_turn(8100, 7900)); // crosses 7500 bp anomaly threshold -> locks!
+    assert!(ratchet.locked);
+    assert_eq!(ratchet.peak_anomaly_bp, 8100);
+    // Benign follow-up turn CANNOT reset or lower peak risk!
+    assert!(ratchet.record_turn(100, 0));
+    assert!(ratchet.locked);
+    assert_eq!(ratchet.peak_anomaly_bp, 8100);
+    // Unverified reset fails; verified human quorum resets cleanly
+    assert!(ratchet.human_reset(false).is_err());
+    ratchet.human_reset(true).unwrap();
+    assert!(!ratchet.locked);
+    assert_eq!(ratchet.peak_anomaly_bp, 0);
+}

@@ -90,6 +90,33 @@ pub enum Family {
     Helpdesk,
 }
 
+impl Family {
+    /// Static producer-family dependency matrix (comments.md §1.5 Defect #8 hardening):
+    /// returns upstream families capable of emitting cross-boundary trust edges incident to
+    /// changes in `self` (e.g., an SCM/CI PR depends on CloudIam & Idp OIDC trust, NOT SaaS Snowflake).
+    pub fn dependent_families(self) -> &'static [Family] {
+        match self {
+            Family::Scm | Family::Cicd => &[Family::CloudIam, Family::Idp],
+            Family::AiPlatform | Family::Endpoint => {
+                &[Family::Idp, Family::CloudIam, Family::Vault]
+            }
+            Family::CloudIam => &[Family::Idp],
+            Family::Vault => &[Family::CloudIam, Family::Idp],
+            Family::Saas => &[Family::Idp],
+            _ => &[],
+        }
+    }
+
+    /// Hard maximum inter-poll ceiling (seconds) for starvation-proof WFQ scheduling (comments.md §2).
+    pub fn max_poll_ceiling_s(self) -> u64 {
+        match self {
+            Family::Idp | Family::CloudIam => 300,
+            Family::Cicd | Family::Vault | Family::AiPlatform | Family::Scm => 600,
+            _ => 1800,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Producer {
@@ -577,7 +604,8 @@ impl View {
         degraded
     }
 
-    /// Returns only active faults whose scope intersects the given nodes or producers (v4 Defect 8).
+    /// Returns active faults whose scope intersects the given nodes, producers, OR upstream
+    /// dependent producer families (comments.md §1.5 Defect #8 hardening).
     pub fn faults_intersecting(
         &self,
         trust: &Trust,
@@ -600,6 +628,15 @@ impl View {
                 }
             }
         }
+        // Collect static upstream families that can emit cross-boundary edges into affected producers.
+        let mut required_upstream_families: BTreeSet<Family> = BTreeSet::new();
+        for prod in affected_producers {
+            if let Some(exp) = trust.expected.get(prod) {
+                for &dep in exp.family.dependent_families() {
+                    required_upstream_families.insert(dep);
+                }
+            }
+        }
         for sf in &self.scoped_faults {
             let producer_hit = sf
                 .producer
@@ -611,9 +648,11 @@ impl View {
                 .is_some_and(|s| affected_nodes.contains(s));
             let expected_hit = sf.producer.as_ref().is_some_and(|p| {
                 trust.expected.get(p).is_some_and(|exp| {
-                    exp.required
-                        .values()
-                        .any(|subs| subs.iter().any(|s| affected_nodes.contains(s)))
+                    required_upstream_families.contains(&exp.family)
+                        || exp
+                            .required
+                            .values()
+                            .any(|subs| subs.iter().any(|s| affected_nodes.contains(s)))
                 })
             });
             if sf.producer.is_none() || producer_hit || subject_hit || expected_hit {
@@ -864,9 +903,43 @@ impl View {
                 conflicts.insert(f.id.clone());
             }
         }
+        // Collect independent log-witness observations (`CONSUMED_BY`, `CALLED_TOOL`, `ACCESSED_RESOURCE`)
+        // to detect cross-witness contradictions (comments.md §1.5: if a compromised inventory producer
+        // withdraws an edge while an independent log producer observes active usage at >= withdrawal time,
+        // emit `WITNESS_CONTRADICTION` P1 fault and retain the edge in `possible` instead of erasing it!).
+        let mut active_log_witnesses: Vec<(String, String, i64)> = Vec::new();
+        for f in current.values() {
+            let c = &f.change;
+            if c.decision == Decision::Verified
+                && matches!(
+                    c.kind.as_str(),
+                    "CONSUMED_BY" | "CALLED_TOOL" | "ACCESSED_RESOURCE"
+                )
+            {
+                active_log_witnesses.push((f.producer.clone(), c.from.clone(), c.valid_from));
+            }
+        }
+
         for (_, f) in current {
             let c = &f.change;
             if c.decision == Decision::Delete {
+                if matches!(c.kind.as_str(), "AUTHENTICATES_AS" | "CAN_ASSUME_ROLE") {
+                    let contradicted = active_log_witnesses.iter().any(|(w_prod, w_subj, w_at)| {
+                        w_prod != &f.producer && w_subj == &c.from && *w_at >= c.valid_from
+                    });
+                    if contradicted {
+                        view.faults.insert("WITNESS_CONTRADICTION".into());
+                        view.scoped_faults.insert(ScopedFault::scoped(
+                            "WITNESS_CONTRADICTION",
+                            f.producer.clone(),
+                            Some(c.kind.clone()),
+                            Some(c.from.clone()),
+                        ));
+                        let mut retained = f;
+                        retained.change.decision = Decision::Unknown;
+                        view.possible.push(retained);
+                    }
+                }
                 continue;
             }
             if c.valid_until.is_some_and(|end| at >= end) {
@@ -1019,6 +1092,63 @@ impl View {
     }
 }
 
+/// Recursively canonicalize JSON values by sorting object keys deterministically (comments.md §2).
+fn canonicalize_json_value(v: serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Object(map) => {
+            let mut sorted: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+            for (k, val) in map {
+                sorted.insert(k, canonicalize_json_value(val));
+            }
+            let mut out = serde_json::Map::new();
+            for (k, val) in sorted {
+                out.insert(k, val);
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.into_iter().map(canonicalize_json_value).collect())
+        }
+        other => other,
+    }
+}
+
+/// Per-format secret canonicalizer before `irongraph.fingerprint.v1` HMACing (comments.md §2):
+/// eliminates false mismatches from trailing newlines, `Bearer ` prefixes, or JSON SA key ordering.
+pub fn canonicalize_secret_material(format: &str, raw: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        matches!(format, "API_KEY" | "PAT" | "OAUTH_REFRESH" | "JSON_SA_KEY"),
+        "ineligible fingerprint"
+    );
+    match format {
+        "JSON_SA_KEY" => {
+            let parsed: serde_json::Value = serde_json::from_slice(raw)
+                .map_err(|_| anyhow::anyhow!("invalid JSON service-account key"))?;
+            ensure!(parsed.is_object(), "JSON_SA_KEY must be a JSON object");
+            let canon = serde_json::to_vec(&canonicalize_json_value(parsed))?;
+            ensure!(canon.len() >= 16, "ineligible fingerprint");
+            Ok(canon)
+        }
+        _ => {
+            let trimmed = std::str::from_utf8(raw).map(|s| {
+                let s = s.trim();
+                let stripped = if s.len() > 7 && s[..7].eq_ignore_ascii_case("bearer ") {
+                    s[7..].trim()
+                } else {
+                    s
+                };
+                stripped.as_bytes().to_vec()
+            });
+            let bytes = match trimmed {
+                Ok(b) => b,
+                Err(_) => raw.to_vec(),
+            };
+            ensure!(bytes.len() >= 16, "ineligible fingerprint");
+            Ok(bytes)
+        }
+    }
+}
+
 /// Local-only exact byte equality for high-entropy material. No plaintext or raw hash crosses the wire.
 pub fn fingerprint(
     key: &[u8; 32],
@@ -1028,17 +1158,12 @@ pub fn fingerprint(
     material: &[u8],
 ) -> Result<[u8; 32]> {
     use hmac::{Hmac, Mac};
-    ensure!(
-        id(tenant)
-            && version > 0
-            && matches!(format, "API_KEY" | "PAT" | "OAUTH_REFRESH")
-            && material.len() >= 16,
-        "ineligible fingerprint"
-    );
+    ensure!(id(tenant) && version > 0, "ineligible fingerprint");
+    let canonical = canonicalize_secret_material(format, material)?;
     let mut mac = Hmac::<Sha256>::new_from_slice(key)?;
     mac.update(b"irongraph.fingerprint.v1");
     mac.update(&version.to_be_bytes());
-    for part in [tenant.as_bytes(), format.as_bytes(), material] {
+    for part in [tenant.as_bytes(), format.as_bytes(), canonical.as_slice()] {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part);
     }

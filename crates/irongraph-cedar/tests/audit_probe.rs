@@ -516,12 +516,19 @@ fn probe_c_costed_cut_prefers_unused_user_role_grants_over_prod_kms_grants() -> 
     Ok(())
 }
 
-/// Defect 12 Hygiene: OCSF 1.9.0 pinning (rejecting 1.10.0) & zero synthetic PR URLs.
+/// Defect 12 Hygiene (updated per comments.md §1.6.1): OCSF 1.10.0 (shipped Nov 20, 2026) +
+/// UserManagement [3007] support, rejecting unknown OCSF versions & synthetic PR URLs.
 #[test]
 fn defect_12_ocsf_1_9_0_and_real_scm_pr_url_hygiene() -> Result<()> {
-    assert_eq!(PINNED_OCSF_VERSION, "1.9.0");
+    assert_eq!(PINNED_OCSF_VERSION, "1.10.0");
+    assert!(is_known_ocsf_version("1.10.0"));
     assert!(is_known_ocsf_version("1.9.0"));
-    assert!(!is_known_ocsf_version("1.10.0"));
+    assert!(!is_known_ocsf_version("9.9.9"));
+    assert_eq!(
+        irongraph_contracts::OcsfClassUid::from_u32(3007),
+        Some(irongraph_contracts::OcsfClassUid::UserManagement)
+    );
+    assert!(irongraph_contracts::OcsfClassUid::UserManagement.is_identity_cdc_lane());
 
     // Synthetic/internal URLs must be rejected
     assert!(validate_scm_pr_url("https://github.internal/sec-iac/pull/123").is_err());

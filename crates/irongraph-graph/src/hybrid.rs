@@ -452,12 +452,32 @@ impl<'a> Projection<'a> {
             .filter(|(_, n)| n.tier0)
             .map(|(id, _)| id.clone())
             .collect();
-        // Count observed legitimate `CONSUMED_BY` usages per source/artifact in this view.
+        // Count observed legitimate `CONSUMED_BY` usages strictly from ATTRIBUTED & GOVERNED
+        // workloads (comments.md §1.5: dark/unattributed/ungoverned traffic gets 0 impact weight so
+        // adversaries cannot inflate backdoor edges to game the zero-disruption cut).
+        let governed_consumers: BTreeSet<&str> = self
+            .active
+            .values()
+            .filter(|f| {
+                f.change.kind == "SPONSORED_BY"
+                    && self
+                        .trust
+                        .nodes
+                        .get(&f.change.to)
+                        .is_some_and(|owner| !owner.terminated)
+            })
+            .map(|f| f.change.from.as_str())
+            .collect();
         let mut legit_by_node: BTreeMap<String, u64> = BTreeMap::new();
         for f in self.active.values() {
             if f.change.kind == "CONSUMED_BY" {
-                *legit_by_node.entry(f.change.from.clone()).or_default() += 1;
-                *legit_by_node.entry(f.change.to.clone()).or_default() += 1;
+                let consumer_is_governed = self.trust.nodes.get(&f.change.to).is_some_and(|n| {
+                    n.registered == Some(true) || governed_consumers.contains(f.change.to.as_str())
+                });
+                if consumer_is_governed {
+                    *legit_by_node.entry(f.change.from.clone()).or_default() += 1;
+                    *legit_by_node.entry(f.change.to.clone()).or_default() += 1;
+                }
             }
         }
         let mut engine = IncrementalGraphEngine::new(sinks);

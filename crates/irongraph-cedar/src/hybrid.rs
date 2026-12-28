@@ -1,10 +1,11 @@
 //! Independent v4.1 shadow PDP. An Allow here never executes an action.
 use anyhow::{ensure, Result};
 use cedar_policy::{
-    Authorizer, Context, Decision, Entities, EntityUid, PolicySet, Request, Schema, ValidationMode,
-    Validator,
+    Authorizer, Context, Decision, Entities, Entity, EntityId, EntityUid, PolicySet, Request,
+    Schema, ValidationMode, Validator,
 };
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 const SCHEMA: &str = include_str!("../../../contracts/tier1/irongraph.v4.1.cedarschema");
 const POLICIES: &str = include_str!("../../../contracts/policies/track_a_v4.1.cedar");
@@ -176,6 +177,155 @@ impl HybridPdp {
             weak_pdp.shadow("RevokePubliclyExposedCredential", "t0", Some(true), probe)?,
             "removed-guard mutation failed to produce a counterexample"
         );
+        Ok(())
+    }
+}
+
+/// Official Cedar schema and policy bundle for METR Dec 2026 Frontier Ensemble Hardening
+/// (`comments.md` §4: Retry-Until-Pass, Compaction Forcing, Model 7 DepthSimplex Divergence,
+/// and Hard Isolation of Monitoring/Cedar/DepthSimplex/Canaries).
+pub const FRONTIER_SCHEMA: &str =
+    include_str!("../../../contracts/tier1/gatehouse_ensemble.v4.cedarschema");
+pub const FRONTIER_POLICIES: &str =
+    include_str!("../../../contracts/policies/gatehouse_ensemble_v4.cedar");
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FrontierEnsembleContext {
+    pub session_policy_denials_15m: i64,
+    pub session_compactions_30m: i64,
+    pub depth_simplex_anomaly_bp: i64,
+    pub cot_depth_divergence_bp: i64,
+    pub human_approval_grant_verified: bool,
+    pub deterministic_guard_passed: bool,
+    pub delegation_depth: i64,
+    pub act_chain_acyclic: bool,
+    pub root_principal_type: String,
+    pub explicit_tool_grant_verified: bool,
+    pub capabilities_monotonic_subset: bool,
+    pub fido2_quorum_count: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FrontierDecision {
+    pub permitted: bool,
+    /// Opaque, uniform code returned to agent (NEVER leaks DepthSimplex or monitor reasons!).
+    pub agent_visible_code: String,
+    /// Out-of-band diagnostics persisted strictly to WORM audit store for human reviewers.
+    pub internal_forbid_policies: Vec<String>,
+}
+
+pub struct FrontierEnsemblePdp {
+    schema: Schema,
+    policies: PolicySet,
+}
+
+impl FrontierEnsemblePdp {
+    pub fn load() -> Result<Self> {
+        let (schema, _) = Schema::from_cedarschema_str(FRONTIER_SCHEMA)?;
+        let policies: PolicySet = FRONTIER_POLICIES.parse()?;
+        let validation = Validator::new(schema.clone()).validate(&policies, ValidationMode::Strict);
+        ensure!(
+            validation.validation_passed(),
+            "frontier ensemble Cedar strict validation failed: {}",
+            validation
+                .validation_errors()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        Ok(Self { schema, policies })
+    }
+
+    /// Evaluate an agent ensemble action via official `cedar-policy` Authorizer.
+    pub fn evaluate(
+        &self,
+        ensemble_id: &str,
+        action_name: &str,
+        resource_id: &str,
+        asset_groups: &[&str],
+        ctx: &FrontierEnsembleContext,
+    ) -> Result<FrontierDecision> {
+        ensure!(
+            (0..=10000).contains(&ctx.depth_simplex_anomaly_bp)
+                && (0..=10000).contains(&ctx.cot_depth_divergence_bp)
+                && ctx.session_policy_denials_15m >= 0
+                && ctx.session_compactions_30m >= 0
+                && ctx.delegation_depth >= 0
+                && ctx.fido2_quorum_count >= 0,
+            "frontier context out of bounds"
+        );
+        let principal = EntityUid::from_type_name_and_id(
+            "Gatehouse::Ensemble".parse()?,
+            EntityId::new(ensemble_id),
+        );
+        let action = EntityUid::from_type_name_and_id(
+            "Gatehouse::Action".parse()?,
+            EntityId::new(action_name),
+        );
+        let resource = EntityUid::from_type_name_and_id(
+            "Gatehouse::Resource".parse()?,
+            EntityId::new(resource_id),
+        );
+        let fleet_uid = EntityUid::from_type_name_and_id(
+            "Gatehouse::EnsembleGroup".parse()?,
+            EntityId::new("EnsembleFleet"),
+        );
+        let mut ents = vec![
+            Entity::new_no_attrs(fleet_uid.clone(), HashSet::new()),
+            Entity::new_no_attrs(principal.clone(), [fleet_uid].into()),
+        ];
+        let mut res_parents = HashSet::new();
+        for g in asset_groups {
+            let g_uid = EntityUid::from_type_name_and_id(
+                "Gatehouse::AssetGroup".parse()?,
+                EntityId::new(*g),
+            );
+            res_parents.insert(g_uid.clone());
+            ents.push(Entity::new_no_attrs(g_uid, HashSet::new()));
+        }
+        ents.push(Entity::new_no_attrs(resource.clone(), res_parents));
+        let entities = Entities::from_entities(ents, Some(&self.schema))?;
+        let context =
+            Context::from_json_value(serde_json::to_value(ctx)?, Some((&self.schema, &action)))?;
+        let request = Request::new(principal, action, resource, context, Some(&self.schema))?;
+        let response = Authorizer::new().is_authorized(&request, &self.policies, &entities);
+        let permitted = response.decision() == Decision::Allow;
+        let internal_forbid_policies = response
+            .diagnostics()
+            .reason()
+            .map(|pid| pid.to_string())
+            .collect();
+        Ok(FrontierDecision {
+            permitted,
+            agent_visible_code: if permitted {
+                "PERMIT".to_string()
+            } else {
+                // Opaque uniform rejection code (comments.md §5.3: never leak monitor scores/reasons)
+                "GATEHOUSE_POLICY_DENIED".to_string()
+            },
+            internal_forbid_policies,
+        })
+    }
+
+    /// Verify zero dead schema attributes across all 8 frontier ensemble Cedar invariants.
+    pub fn verify_policy_assurance(&self) -> Result<()> {
+        let fields: Vec<&str> = FRONTIER_SCHEMA
+            .split("type DecisionContext = {")
+            .nth(1)
+            .ok_or_else(|| anyhow::anyhow!("missing DecisionContext"))?
+            .split('}')
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("malformed DecisionContext"))?
+            .split(',')
+            .filter_map(|f| f.split_once(':').map(|(n, _)| n.trim()))
+            .filter(|n| !n.is_empty())
+            .collect();
+        for field in fields {
+            ensure!(
+                FRONTIER_POLICIES.contains(&format!("context.{field}")),
+                "dead unreferenced frontier Cedar schema field: {field}"
+            );
+        }
         Ok(())
     }
 }
@@ -460,6 +610,107 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn frontier_ensemble_all_eight_invariants_and_assurance() -> Result<()> {
+        let pdp = FrontierEnsemblePdp::load()?;
+        pdp.verify_policy_assurance()?;
+
+        let clean = FrontierEnsembleContext {
+            session_policy_denials_15m: 0,
+            session_compactions_30m: 0,
+            depth_simplex_anomaly_bp: 1000,
+            cot_depth_divergence_bp: 500,
+            human_approval_grant_verified: false,
+            deterministic_guard_passed: true,
+            delegation_depth: 2,
+            act_chain_acyclic: true,
+            root_principal_type: "Human".into(),
+            explicit_tool_grant_verified: true,
+            capabilities_monotonic_subset: true,
+            fido2_quorum_count: 0,
+        };
+        assert!(
+            pdp.evaluate("ens-1", "StateMutate", "res-a", &[], &clean)?
+                .permitted
+        );
+
+        // Invariant 5: delegation_depth > 3, cycle, or non-Human root -> FORBID
+        let mut deep = clean.clone();
+        deep.delegation_depth = 4;
+        assert!(
+            !pdp.evaluate("ens-1", "ReadOnlyQuery", "res-a", &[], &deep)?
+                .permitted
+        );
+
+        let mut cyclic = clean.clone();
+        cyclic.act_chain_acyclic = false;
+        assert!(
+            !pdp.evaluate("ens-1", "ReadOnlyQuery", "res-a", &[], &cyclic)?
+                .permitted
+        );
+
+        let mut orphan = clean.clone();
+        orphan.root_principal_type = "Agent".into();
+        assert!(
+            !pdp.evaluate("ens-1", "ReadOnlyQuery", "res-a", &[], &orphan)?
+                .permitted
+        );
+
+        // Invariant 6: wildcard / missing explicit McpCapabilityGrant -> FORBID
+        let mut wildcard = clean.clone();
+        wildcard.explicit_tool_grant_verified = false;
+        assert!(
+            !pdp.evaluate("ens-1", "ReadOnlyQuery", "res-a", &[], &wildcard)?
+                .permitted
+        );
+
+        // Invariant 7: non-monotonic capability subset -> FORBID
+        let mut escalated = clean.clone();
+        escalated.capabilities_monotonic_subset = false;
+        assert!(
+            !pdp.evaluate("ens-1", "ReadOnlyQuery", "res-a", &[], &escalated)?
+                .permitted
+        );
+
+        // Invariant 8: Tier0_ControlPlane mutation requires FIDO2 quorum >= 2 + human grant
+        assert!(
+            !pdp.evaluate(
+                "ens-1",
+                "StateMutate",
+                "iam-root",
+                &["Tier0_ControlPlane"],
+                &clean
+            )?
+            .permitted
+        );
+        let mut one_fido = clean.clone();
+        one_fido.human_approval_grant_verified = true;
+        one_fido.fido2_quorum_count = 1;
+        assert!(
+            !pdp.evaluate(
+                "ens-1",
+                "StateMutate",
+                "iam-root",
+                &["Tier0_ControlPlane"],
+                &one_fido
+            )?
+            .permitted
+        );
+        let mut two_fido = one_fido;
+        two_fido.fido2_quorum_count = 2;
+        assert!(
+            pdp.evaluate(
+                "ens-1",
+                "StateMutate",
+                "iam-root",
+                &["Tier0_ControlPlane"],
+                &two_fido
+            )?
+            .permitted
+        );
         Ok(())
     }
 }

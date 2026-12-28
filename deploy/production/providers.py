@@ -37,11 +37,29 @@ def aws(*args, payload=None):
     return json.loads(proc.stdout)
 
 
+def canonicalize_secret(fmt, candidate):
+    """Per-format canonicalization before KMS HMACing (comments.md §2)."""
+    require(fmt in ("API_KEY", "PAT", "OAUTH_REFRESH", "JSON_SA_KEY"), "ineligible secret format for equality matching")
+    if fmt == "JSON_SA_KEY":
+        parsed = json.loads(candidate.decode("utf-8"))
+        require(isinstance(parsed, dict), "JSON_SA_KEY must be a JSON object")
+        canon = json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    else:
+        try:
+            text = candidate.decode("utf-8").strip()
+            if len(text) > 7 and text[:7].lower() == "bearer ":
+                text = text[7:].strip()
+            canon = text.encode("utf-8")
+        except UnicodeDecodeError:
+            canon = candidate
+    require(16 <= len(canon) <= 65536, "candidate must be 16..65536 bytes (exclude weak passwords)")
+    return canon
+
+
 def fingerprint(config, candidate):
     """Consume a single high-entropy candidate from a local scanner. Send only a scoped digest to KMS."""
-    require(16 <= len(candidate) <= 65536, "candidate must be 16..65536 bytes (exclude weak passwords)")
     fmt = config.get("format", "API_KEY")
-    require(fmt in ("API_KEY", "PAT", "OAUTH_REFRESH"), "ineligible secret format for equality matching")
+    canonical = canonicalize_secret(fmt, candidate)
     tags = [config[k] for k in ("tenant", "provider", "account", "version")]
     require(all(isinstance(v, str) and v.strip() for v in tags), "missing fingerprint scope")
     key = config["kms_key_arn"]
@@ -49,7 +67,7 @@ def fingerprint(config, candidate):
     # Length-delimited domain-separated preimage aligned with irongraph_lineage::fingerprint
     preimage = bytearray(b"irongraph.fingerprint.v1")
     for part in (config["tenant"].encode(), config["provider"].encode(), config["account"].encode(),
-                 config["version"].encode(), fmt.encode(), candidate):
+                 config["version"].encode(), fmt.encode(), canonical):
         preimage.extend(len(part).to_bytes(8, "big"))
         preimage.extend(part)
     hashed = hashlib.sha256(bytes(preimage)).digest()

@@ -139,6 +139,10 @@ def adapters(root, collector):
                                              "Mac": p.base64.b64encode(bytes(32)).decode()}) as mac:
         assert len(p.fingerprint(fp, b"high-entropy-candidate-token")["fingerprint"]) == 64
         assert b"high-entropy-candidate-token" not in mac.call_args.kwargs["payload"]
+        # comments.md §2: per-format canonicalization strips Bearer/whitespace & sorts JSON_SA_KEY
+        assert p.canonicalize_secret("PAT", b"  Bearer ghp_0123456789abcdef0123\n") == b"ghp_0123456789abcdef0123"
+        assert (p.canonicalize_secret("JSON_SA_KEY", b'{"b":"2","a":"1234567890123456"}')
+                == p.canonicalize_secret("JSON_SA_KEY", b'{ "a": "1234567890123456", "b": "2" }'))
         negative(p.fingerprint, fp, b"short")
         negative(p.fingerprint, dict(fp, format="PASSWORD"), b"high-entropy-candidate-token")
     # Verify opt-in discovery handles newly created and deleted IAM access keys without crashing

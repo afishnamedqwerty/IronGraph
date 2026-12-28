@@ -236,8 +236,10 @@ impl Journal {
                 && c.decision == Decision::Verified
             {
                 ensure!(
-                    self.trust.nodes[&c.from].credential == Some(Credential::C2)
-                        && !s.unclassified.contains(&c.from),
+                    matches!(
+                        self.trust.nodes[&c.from].credential,
+                        Some(Credential::C2 | Credential::C3)
+                    ) && !s.unclassified.contains(&c.from),
                     "unverified sender binding"
                 );
             }

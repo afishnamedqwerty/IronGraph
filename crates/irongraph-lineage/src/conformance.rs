@@ -95,6 +95,8 @@ pub struct ScheduledCollection {
     pub producer: String,
     pub priority_score: u64,
     pub poll_interval_s: u64,
+    /// Hard WFQ inter-poll ceiling for this producer's source family (prevents leaf starvation).
+    pub max_poll_ceiling_s: u64,
     pub depth_budget: u32,
 }
 
@@ -134,14 +136,17 @@ pub fn schedule_discovery_budget(
     let mut plan: Vec<ScheduledCollection> = scored
         .into_iter()
         .map(|(f, score)| {
+            // Starvation-proof Weighted Fair Queueing (WFQ): every producer receives >= 1 depth unit
+            // and its poll interval is strictly bounded by its source family's `max_poll_ceiling_s`.
             let share = ((score * total_depth_budget as u64) / total_score).max(1) as u32;
-            // Higher score accelerates poll cadence (clamped to [15s, base_poll_interval_s]).
             let speedup = (score / 40).clamp(1, 8);
-            let poll_interval_s = (f.base_poll_interval_s / speedup).max(15);
+            let ceiling = f.family.max_poll_ceiling_s();
+            let poll_interval_s = (f.base_poll_interval_s / speedup).clamp(15, ceiling);
             ScheduledCollection {
                 producer: f.producer.clone(),
                 priority_score: score,
                 poll_interval_s,
+                max_poll_ceiling_s: ceiling,
                 depth_budget: share,
             }
         })

@@ -2,30 +2,33 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Pinned official OCSF schema version (IronGraph v4 Defect 12 hygiene).
-pub const PINNED_OCSF_VERSION: &str = "1.9.0";
+/// Pinned official OCSF schema version (comments.md §1.6.1: OCSF 1.10.0 shipped Nov 20, 2026).
+pub const PINNED_OCSF_VERSION: &str = "1.10.0";
 
 /// Supported official OCSF schema versions accepted by IronGraph CI and normalizers.
 pub fn is_known_ocsf_version(version: &str) -> bool {
     matches!(
         version,
-        "1.9.0" | "1.8.0" | "1.7.0" | "1.6.0" | "1.5.0" | "1.4.0" | "1.3.0"
+        "1.10.0" | "1.9.0" | "1.8.0" | "1.7.0" | "1.6.0" | "1.5.0" | "1.4.0" | "1.3.0"
     )
 }
 
-/// Mandatory OCSF v1.9.0 Event Classes (§1.2.2)
+/// Mandatory OCSF v1.10.0 Event Classes (§1.2.2 + OCSF 1.9/1.10 User Management [3007])
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum OcsfClassUid {
     FileSystemActivity = 1001,
     ProcessActivity = 1007,
     DetectionFinding = 2004,
+    /// Legacy pre-1.9 Account Change (deprecated in OCSF 1.9+ in favor of UserManagement [3007]).
     AccountChange = 3001,
     Authentication = 3002,
     AuthorizeSession = 3003,
     EntityManagement = 3004,
     UserAccessManagement = 3005,
     GroupManagement = 3006,
+    /// Canonical OCSF 1.9/1.10 User Management class replacing deprecated 3001/3005.
+    UserManagement = 3007,
     NetworkActivity = 4001,
     DnsActivity = 4003,
     WebResourcesActivity = 6001,
@@ -44,6 +47,7 @@ impl OcsfClassUid {
             3004 => Some(Self::EntityManagement),
             3005 => Some(Self::UserAccessManagement),
             3006 => Some(Self::GroupManagement),
+            3007 => Some(Self::UserManagement),
             4001 => Some(Self::NetworkActivity),
             4003 => Some(Self::DnsActivity),
             6001 => Some(Self::WebResourcesActivity),
@@ -59,6 +63,7 @@ impl OcsfClassUid {
                 | Self::EntityManagement
                 | Self::UserAccessManagement
                 | Self::GroupManagement
+                | Self::UserManagement
                 | Self::ApiActivity
         )
     }

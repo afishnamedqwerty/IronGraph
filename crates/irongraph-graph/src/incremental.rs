@@ -27,12 +27,108 @@ pub struct IncrementalEdge {
     /// Optional AND-node conjunctive group ID (e.g., `iam:PassRole` + `lambda:CreateFunction`).
     #[serde(default)]
     pub conjunctive_group: Option<String>,
-    /// Observed legitimate consumer count (used by costed cuts; producers may not override cost).
+    /// Observed legitimate consumer count strictly from ATTRIBUTED + GOVERNED workloads
+    /// (comments.md §1.5: ungoverned/unattributed traffic contributes 0 so adversaries cannot game cuts).
     #[serde(default)]
     pub observed_legit_consumers: u64,
     /// Registry-defined base remediation effort (never supplied by producer).
     #[serde(default = "default_base_effort")]
     pub registry_base_effort: u64,
+}
+
+impl IncrementalEdge {
+    /// Record observed `CONSUMED_BY` traffic; only ATTRIBUTED & GOVERNED consumers add operational
+    /// impact weight (prevents adversarial traffic inflation of backdoor edges).
+    pub fn record_consumer_traffic(&mut self, count: u64, attributed_and_governed: bool) {
+        if attributed_and_governed {
+            self.observed_legit_consumers = self.observed_legit_consumers.saturating_add(count);
+        }
+    }
+}
+
+/// Stage A (comments.md §1.1): Single-principal / single-session conjunctive escalation rule.
+/// E.g., `iam:PassRole` + `lambda:CreateFunction` held simultaneously by one IAM role collapses
+/// into a single sound OR-graph edge `RoleX --[ESCALATE_VIA_LAMBDA]--> TargetRole` BEFORE Stage B
+/// runs its reverse 0-1 SSSP forest (preventing cross-session false positives across disjoint roles).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConjunctiveRule {
+    pub id: String,
+    pub required_permissions: BTreeSet<String>,
+    pub escalation_kind: String,
+    pub target_role: String,
+    pub hop_cost: usize,
+}
+
+/// Effective policy evaluation snapshot for a single principal / single calling session (Stage A).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrincipalPolicyState {
+    pub principal_id: String,
+    pub effective_allowed_permissions: BTreeSet<String>,
+    pub explicit_denies: BTreeSet<String>,
+    /// Optional IAM permission boundary allowlist (if present, every required perm must be inside).
+    pub boundary_allowed: Option<BTreeSet<String>>,
+    /// Optional organization SCP allowlist (if present, every required perm must be inside).
+    pub scp_allowed: Option<BTreeSet<String>>,
+    /// Permissions gated by unevaluable conditions (marks materialized escalation `Unevaluable`/`possible`).
+    pub unevaluable_conditions: BTreeSet<String>,
+}
+
+/// Stage A materializer: collapses intra-principal conjunctive rules into sound OR-graph edges.
+pub struct IntraPrincipalConjunctiveMaterializer;
+
+impl IntraPrincipalConjunctiveMaterializer {
+    pub fn materialize_edges(
+        state: &PrincipalPolicyState,
+        rules: &[ConjunctiveRule],
+        producer: &str,
+        valid_from: i64,
+    ) -> Vec<IncrementalEdge> {
+        let mut out = Vec::new();
+        for rule in rules {
+            if rule.required_permissions.is_empty() {
+                continue;
+            }
+            let mut all_allowed = true;
+            let mut any_unevaluable = false;
+            for perm in &rule.required_permissions {
+                let allowed = state.effective_allowed_permissions.contains(perm);
+                let denied = state.explicit_denies.contains(perm);
+                let in_boundary = state
+                    .boundary_allowed
+                    .as_ref()
+                    .is_none_or(|b| b.contains(perm));
+                let in_scp = state.scp_allowed.as_ref().is_none_or(|s| s.contains(perm));
+                if !allowed || denied || !in_boundary || !in_scp {
+                    all_allowed = false;
+                    break;
+                }
+                if state.unevaluable_conditions.contains(perm) {
+                    any_unevaluable = true;
+                }
+            }
+            if all_allowed {
+                out.push(IncrementalEdge {
+                    id: format!("stage_a:{}:{}", state.principal_id, rule.id),
+                    from: state.principal_id.clone(),
+                    to: rule.target_role.clone(),
+                    kind: rule.escalation_kind.clone(),
+                    producer: producer.to_string(),
+                    hop_cost: rule.hop_cost,
+                    valid_from,
+                    valid_until: None,
+                    guard: if any_unevaluable {
+                        GuardVerdict::Unevaluable
+                    } else {
+                        GuardVerdict::Allowed
+                    },
+                    conjunctive_group: Some(rule.id.clone()),
+                    observed_legit_consumers: 0,
+                    registry_base_effort: 10,
+                });
+            }
+        }
+        out
+    }
 }
 
 fn default_base_effort() -> u64 {
@@ -164,6 +260,41 @@ impl IncrementalGraphEngine {
     pub fn register_and_prerequisite(&mut self, gate: AndPrerequisite) {
         self.and_gates.insert(gate.id.clone(), gate);
         self.rebuild_all_forests();
+    }
+
+    /// Two-Stage Pipeline entry point (comments.md §1.1):
+    /// Runs Stage A (`IntraPrincipalConjunctiveMaterializer`) on every principal's single-session
+    /// policy state and feeds the resulting sound OR-graph edges into Stage B's incremental
+    /// reverse 0-1 SSSP forest.
+    pub fn apply_principal_policy_states(
+        &mut self,
+        states: &[PrincipalPolicyState],
+        rules: &[ConjunctiveRule],
+        producer: &str,
+        valid_at_s: i64,
+    ) -> BatchDelta {
+        let mut muts = Vec::new();
+        for state in states {
+            // Withdraw any previously materialized Stage A edges for this principal that no longer fire
+            let materialized = IntraPrincipalConjunctiveMaterializer::materialize_edges(
+                state, rules, producer, valid_at_s,
+            );
+            let active_ids: BTreeSet<String> = materialized.iter().map(|e| e.id.clone()).collect();
+            for rule in rules {
+                let eid = format!("stage_a:{}:{}", state.principal_id, rule.id);
+                if !active_ids.contains(&eid)
+                    && (self.edges.contains_key(&eid) || self.possible_edges.contains_key(&eid))
+                {
+                    muts.push(GraphMutation::Withdraw { edge_id: eid });
+                }
+            }
+            for edge in materialized {
+                muts.push(GraphMutation::Upsert(edge));
+            }
+        }
+        let from_rev = self.current_revision;
+        let to_rev = from_rev + 1;
+        self.apply_micro_batch(from_rev, to_rev, muts, valid_at_s)
     }
 
     pub fn active_edge_count(&self) -> usize {

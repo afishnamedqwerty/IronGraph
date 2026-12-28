@@ -294,13 +294,38 @@ pub struct DualApprovalGate {
     pub expires_at: i64,
 }
 
+/// Revocation proof supporting both CAEP 1.0 SSF receivers AND non-CAEP SaaS fallbacks
+/// (comments.md §1.6.2: prevents migration controller deadlocks on long-tail SaaS without CAEP).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RevocationProof {
+    /// Signed OpenID CAEP 1.0 event delivered to SSF receiver (HTTP 202 receipt ack).
+    CaepAcknowledged { event: CaepEvent },
+    /// Explicit fallback for SaaS/IdPs without CAEP receivers: native revocation API + token TTL drain.
+    NonCaepProviderFallback {
+        provider_revocation_api_confirmed: bool,
+        token_ttl_drained: bool,
+        ttl_drain_s: i64,
+    },
+}
+
+/// Zero-Knowledge-safe verification gate (comments.md §1.2):
+/// Never requires the controller to possess or replay a customer's raw secret!
+/// Uses dual independent proof: (1) authoritative provider read-back confirming DISABLED/DELETED,
+/// plus (2) a clean >= 24h provider audit-log window showing ZERO successful authentications for
+/// the old credential identifier (`accessKeyId`, `jti`, `client_id`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyGate {
     pub provider_readback_disabled: bool,
-    /// A live canary call with the OLD credential MUST fail!
-    pub old_credential_canary_failed: bool,
+    /// Duration (seconds) of the clean post-cut provider audit-log window (must be >= 86400s / 24h).
+    pub audit_window_s: i64,
+    /// Count of successful authentications observed for the old credential ID in the audit window (must be 0).
+    pub observed_old_cred_auths: u64,
+    /// Strictly reserved for short-lived synthetic canary credentials minted by IronGraph itself
+    /// (never raw customer secrets). If Some(false), verification fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthetic_canary_probe_failed: Option<bool>,
     pub error_rate_24h_delta_bp: i64,
-    pub caep_event: CaepEvent,
+    pub revocation_proof: RevocationProof,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -509,28 +534,60 @@ impl CredentialMigration {
         Ok(())
     }
 
-    /// Gate 5 -> Gate 6 (Cut -> Verify): provider read-back shows disabled, old canary fails,
-    /// zero consumer error-rate regression over 24 h, and signed CAEP 1.0 event acknowledged.
-    pub fn verify_cut(&mut self, gate: &VerifyGate, caep_pub_key: &[u8; 32]) -> Result<()> {
+    /// Gate 5 -> Gate 6 (Cut -> Verify) — ZK-safe dual independent proof (comments.md §1.2 & §1.6.2):
+    /// 1. Authoritative provider control-plane read-back confirms DISABLED/DELETED.
+    /// 2. Clean >= 24h provider audit-log window shows ZERO successful authentications for the old
+    ///    credential ID (preserving the Zero-Knowledge contract without replaying customer secrets!).
+    /// 3. Zero consumer error-rate regression over 24h.
+    /// 4. Signed CAEP 1.0 event acknowledged OR explicit non-CAEP provider revocation API + TTL drain.
+    pub fn verify_cut(&mut self, gate: &VerifyGate, caep_pub_key: Option<&[u8; 32]>) -> Result<()> {
         ensure!(self.state == MigrationState::Cut, "expected Cut state");
         ensure!(
             gate.provider_readback_disabled,
             "provider read-back does not confirm old credential disabled"
         );
         ensure!(
-            gate.old_credential_canary_failed,
-            "Rule 5 violation: canary call with old credential did not fail"
+            gate.audit_window_s >= 86400,
+            "ZK dual-proof violation: post-cut audit window {}s < 24h (86400s)",
+            gate.audit_window_s
         );
+        ensure!(
+            gate.observed_old_cred_auths == 0,
+            "ZK dual-proof violation: old credential observed in {} successful auths during 24h window — rollback required",
+            gate.observed_old_cred_auths
+        );
+        if let Some(synth_failed) = gate.synthetic_canary_probe_failed {
+            ensure!(
+                synth_failed,
+                "synthetic IronGraph canary credential unexpectedly succeeded after cut"
+            );
+        }
         ensure!(
             gate.error_rate_24h_delta_bp <= 0,
             "consumer error-rate regression (+{} bp) blocks verification — rollback required",
             gate.error_rate_24h_delta_bp
         );
-        gate.caep_event.verify(caep_pub_key)?;
-        ensure!(
-            gate.caep_event.receiver_acked,
-            "Rule 4 violation: CAEP 1.0 revocation event has not been acknowledged by receiver"
-        );
+        match &gate.revocation_proof {
+            RevocationProof::CaepAcknowledged { event } => {
+                let pub_key = caep_pub_key
+                    .ok_or_else(|| anyhow::anyhow!("missing pinned CAEP public key"))?;
+                event.verify(pub_key)?;
+                ensure!(
+                    event.receiver_acked,
+                    "Rule 4 violation: CAEP 1.0 revocation event has not been acknowledged by receiver"
+                );
+            }
+            RevocationProof::NonCaepProviderFallback {
+                provider_revocation_api_confirmed,
+                token_ttl_drained,
+                ttl_drain_s,
+            } => {
+                ensure!(
+                    *provider_revocation_api_confirmed && *token_ttl_drained && *ttl_drain_s >= 0,
+                    "non-CAEP fallback requires confirmed provider revocation API and completed token TTL drain"
+                );
+            }
+        }
         self.state = MigrationState::Verify;
         Ok(())
     }

@@ -299,6 +299,10 @@ pub struct CompletenessMetrics {
     pub unattested_reachers_over_7d: usize,
     /// Basis points (0..=10000): credentials whose C-class came from provider facts, not override.
     pub classification_by_evidence_bp: u16,
+    /// comments.md §2: Static C0 secrets discovered in repos/CI/vaults/endpoints with ZERO 30-day
+    /// log activity (closes the dormant secret denominator blind spot of log-only dark rate).
+    pub dormant_placement_exposure_count: usize,
+    pub dormant_placement_exposure_bp: u16,
     pub meets_l4_targets: bool,
 }
 
@@ -364,12 +368,33 @@ pub fn compute_completeness_metrics(
         }
     }
 
-    for n in trust.nodes.values() {
+    let mut c0_total = 0usize;
+    let mut dormant_c0 = 0usize;
+    for (id, n) in &trust.nodes {
         if n.credential.is_some() {
             classified_total += 1;
             classified_evidence += 1;
         }
+        if matches!(n.credential, Some(Credential::C0 | Credential::C0b)) {
+            c0_total += 1;
+            if !known_seen_30d.contains(id) {
+                dormant_c0 += 1;
+            }
+        }
     }
+    for (id, c) in dark_cases {
+        if matches!(c.credential, Some(Credential::C0 | Credential::C0b)) {
+            c0_total += 1;
+            if c.first_seen < window_start && !known_seen_30d.contains(id) {
+                dormant_c0 += 1;
+            }
+        }
+    }
+    let dormant_placement_exposure_bp = if c0_total == 0 {
+        0
+    } else {
+        ((dormant_c0 * 10000) / c0_total) as u16
+    };
 
     let expected_total = trust.expected.len();
     let source_coverage_bp = if expected_total == 0 {
@@ -426,6 +451,8 @@ pub fn compute_completeness_metrics(
         unattested_reachers,
         unattested_reachers_over_7d: unattested_over_7d,
         classification_by_evidence_bp,
+        dormant_placement_exposure_count: dormant_c0,
+        dormant_placement_exposure_bp,
         meets_l4_targets,
     }
 }

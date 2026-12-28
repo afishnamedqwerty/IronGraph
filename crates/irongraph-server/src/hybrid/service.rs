@@ -292,7 +292,14 @@ async fn gatehouse_delta(State(state): State<Service>, body: axum::body::Bytes) 
                 q.downstream.as_str(),
                 q.target.as_str(),
             ];
+            let (dark_cases, _) = j.dark_identities_snapshot(at)?;
+            let dark_involved: Vec<&str> = ids
+                .iter()
+                .copied()
+                .filter(|id| dark_cases.contains_key(*id))
+                .collect();
             let protected = !g.faults.is_empty()
+                || !dark_involved.is_empty()
                 || ids.iter().any(|id| {
                     g.possible.contains(*id)
                         || g.standing.protected_dependencies.contains(*id)
@@ -306,6 +313,8 @@ async fn gatehouse_delta(State(state): State<Service>, body: axum::body::Bytes) 
                 "mapping_digest": report.mapping_digest,
                 "covered_through": g.covered_through,
                 "protected_step_up_required": protected,
+                "required_mediation": if protected { "M3" } else { "M2" },
+                "dark_identities_involved": dark_involved,
                 "faults": g.faults,
                 "standing": g.standing,
                 "signed_by_http": false
@@ -406,6 +415,40 @@ async fn v3_connector_format(State(state): State<Service>, body: axum::body::Byt
     }
 }
 
+async fn v3_dark_identities(State(state): State<Service>) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    match state
+        .with(move |j| {
+            let (cases, completeness) = j.dark_identities_snapshot(now)?;
+            Ok(json!({
+                "tenant": j.trust.tenant,
+                "checked_at": now,
+                "cases": cases,
+                "completeness": completeness,
+                "shadow_only": true
+            }))
+        })
+        .await
+    {
+        Ok(val) => reply(StatusCode::OK, val),
+        Err(err) => {
+            tracing::error!(error = %err, "failed /v3/dark-identities evaluation");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+async fn v3_maturity(State(state): State<Service>) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    match state.with(move |j| j.maturity_snapshot(now)).await {
+        Ok(val) => reply(StatusCode::OK, val),
+        Err(err) => {
+            tracing::error!(error = %err, "failed /v3/maturity evaluation");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
 pub fn router(state: Service, access: Access) -> Result<Router> {
     ensure!(
         state
@@ -428,6 +471,8 @@ pub fn router(state: Service, access: Access) -> Result<Router> {
             .route("/v3/ledger", get(v3_ledger))
             .route("/v3/connectors/format", post(v3_connector_format))
             .route("/v3/cases", get(cases))
+            .route("/v3/dark-identities", get(v3_dark_identities))
+            .route("/v3/maturity", get(v3_maturity))
             .route("/v3/live", get(|| async { StatusCode::NO_CONTENT }))
             .route("/v3/ready", get(ready))
             .route("/v3/metrics", get(metrics))

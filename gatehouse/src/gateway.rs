@@ -37,6 +37,40 @@ pub struct TxnToken {
     pub jti: Key,
     pub iat: i64,
     pub exp: i64,
+    /// RFC 8693 `act` delegation chain (human -> orchestrator -> sub_agent); strictly bounded depth.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub act_chain: Vec<String>,
+    /// Root principal classification anchoring the `act` chain (must be `"Human"` for M3 delegation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_principal_type: Option<String>,
+    /// Transaction Token `rctx` CaMeL taint summary (comments.md §1.3).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub rctx_tainted_fields: BTreeSet<String>,
+    /// Data classification ceiling carried in `rctx` (e.g., "INTERNAL", "CONFIDENTIAL", "RESTRICTED").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rctx_classification_ceiling: Option<String>,
+}
+
+impl TxnToken {
+    /// Returns `true` iff every workload hop in the RFC 8693 `act` chain is distinct (acyclic).
+    pub fn is_act_chain_acyclic(&self) -> bool {
+        let mut seen = BTreeSet::new();
+        for hop in &self.act_chain {
+            if hop.trim().is_empty() || !seen.insert(hop.as_str()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns `true` iff the delegation lineage is anchored to an authenticated human principal.
+    pub fn is_human_rooted(&self) -> bool {
+        !self.sub.trim().is_empty()
+            && self
+                .root_principal_type
+                .as_deref()
+                .is_none_or(|t| t == "Human")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,6 +136,108 @@ impl SignedTxnToken {
             jti,
             iat: now,
             exp: now + ttl_s,
+            act_chain: Vec::new(),
+            root_principal_type: Some("Human".to_string()),
+            rctx_tainted_fields: BTreeSet::new(),
+            rctx_classification_ceiling: None,
+        };
+        let bytes = serde_json::to_vec(&("gatehouse.txn_token.v2", &token))?;
+        let signature = issuer.sign(&bytes).as_ref().to_vec();
+        Ok(Self { token, signature })
+    }
+
+    /// Mint a delegated M3 Transaction Token enforcing monotonic 4-way capability attenuation
+    /// (`parent_scopes ∩ sub_agent_scopes ∩ task_scopes ∩ tool_scopes`), bounded RFC 8693 `act`
+    /// chain depth (stops METR "telephone game" scope creep), and CaMeL `rctx` provenance taint.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint_delegated_m3(
+        parent: &TxnToken,
+        sub_agent_id: &str,
+        sub_agent_scopes: &BTreeSet<String>,
+        task_scopes: &BTreeSet<String>,
+        tool_scopes: &BTreeSet<String>,
+        max_act_depth: usize,
+        aud: &str,
+        args_bytes: &[u8],
+        rctx_tainted_fields: BTreeSet<String>,
+        rctx_classification_ceiling: Option<String>,
+        jti: Key,
+        now: i64,
+        ttl_s: i64,
+        issuer: &Ed25519KeyPair,
+    ) -> Result<Self> {
+        ensure!(
+            !sub_agent_id.is_empty() && !aud.is_empty() && ttl_s > 0 && ttl_s <= 60,
+            "invalid M3 delegated token parameters (60s max execution window)"
+        );
+        ensure!(
+            parent.is_human_rooted(),
+            "RFC 8693 delegation requires an authenticated Human root principal"
+        );
+        ensure!(
+            parent.is_act_chain_acyclic(),
+            "parent RFC 8693 act chain contains a cycle"
+        );
+        ensure!(
+            sub_agent_id != parent.sub,
+            "sub-agent cannot spoof human root principal in act chain"
+        );
+        let mut act_chain = parent.act_chain.clone();
+        if act_chain.is_empty() {
+            act_chain.push(parent.req_wl.clone());
+        }
+        ensure!(
+            !act_chain.iter().any(|hop| hop == sub_agent_id),
+            "cyclic RFC 8693 act delegation detected for sub-agent '{sub_agent_id}'"
+        );
+        act_chain.push(sub_agent_id.to_string());
+        ensure!(
+            act_chain.len() <= max_act_depth,
+            "RFC 8693 act chain depth {} exceeds max {}",
+            act_chain.len(),
+            max_act_depth
+        );
+        // Monotonic capability attenuation: child scope is strictly a subset of parent scope!
+        let scopes: BTreeSet<String> = parent
+            .scopes
+            .intersection(sub_agent_scopes)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .intersection(task_scopes)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .intersection(tool_scopes)
+            .cloned()
+            .collect();
+        ensure!(
+            !scopes.is_empty(),
+            "empty monotonic scope intersection across delegation chain"
+        );
+        // Propagate parent taint monotonically (child can never drop parent taint unilaterally).
+        let mut combined_taint = parent.rctx_tainted_fields.clone();
+        combined_taint.extend(rctx_tainted_fields);
+        let token = TxnToken {
+            draft_version: TXN_TOKEN_DRAFT.to_string(),
+            tenant: parent.tenant.clone(),
+            sub: parent.sub.clone(),
+            purp: parent.purp.clone(),
+            req_wl: sub_agent_id.to_string(),
+            aud: aud.to_string(),
+            graph_rev: parent.graph_rev,
+            policy_epoch: parent.policy_epoch,
+            scopes,
+            args_digest: Sha256::digest(args_bytes).into(),
+            jti,
+            iat: now,
+            exp: now + ttl_s,
+            act_chain,
+            root_principal_type: parent
+                .root_principal_type
+                .clone()
+                .or_else(|| Some("Human".to_string())),
+            rctx_tainted_fields: combined_taint,
+            rctx_classification_ceiling: rctx_classification_ceiling
+                .or_else(|| parent.rctx_classification_ceiling.clone()),
         };
         let bytes = serde_json::to_vec(&("gatehouse.txn_token.v2", &token))?;
         let signature = issuer.sign(&bytes).as_ref().to_vec();
@@ -427,6 +563,291 @@ pub fn evaluate_id_jag_grant(req: &IdJagGrantRequest) -> AuthZenDecision {
     }
 }
 
+/// Cryptographic Path B Step 1 (`RFC 8693` -> `ID-JAG draft-06` `oauth-id-jag+jwt`):
+/// Issued exclusively by the Enterprise IdP after validating MFA & Conditional Access policies.
+pub const ID_JAG_TYP: &str = "oauth-id-jag+jwt";
+pub const RFC7523_JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IdJagAssertion {
+    pub typ: String,
+    pub draft_version: String,
+    pub tenant: String,
+    pub iss: String,
+    pub sub: String,
+    pub root_principal_type: String,
+    pub act_chain: Vec<String>,
+    pub aud: String, // Target Resource Authorization Server URI
+    pub target_resource: String,
+    pub scopes: BTreeSet<String>,
+    pub mfa_verified: bool,
+    pub ca_policies_satisfied: bool,
+    pub graph_rev: u64,
+    pub jti: Key,
+    pub iat: i64,
+    pub exp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedIdJagAssertion {
+    pub assertion: IdJagAssertion,
+    pub signature: Vec<u8>,
+}
+
+impl SignedIdJagAssertion {
+    /// Step 1 (Enterprise IdP `RFC 8693` Token Exchange): Mint a signed `ID-JAG` bound to
+    /// the target Resource Authorization Server, human root, bounded acyclic `act` chain, and
+    /// verified Conditional Access + MFA posture.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_at_idp(
+        tenant: &str,
+        idp_issuer_uri: &str,
+        human_sub: &str,
+        act_chain: Vec<String>,
+        resource_as_aud: &str,
+        target_resource: &str,
+        scopes: BTreeSet<String>,
+        mfa_verified: bool,
+        ca_policies_satisfied: bool,
+        graph_rev: u64,
+        jti: Key,
+        now: i64,
+        ttl_s: i64,
+        idp_key: &Ed25519KeyPair,
+    ) -> Result<Self> {
+        ensure!(
+            !tenant.is_empty()
+                && !idp_issuer_uri.is_empty()
+                && !human_sub.is_empty()
+                && !resource_as_aud.is_empty()
+                && !target_resource.is_empty()
+                && !scopes.is_empty()
+                && graph_rev > 0
+                && ttl_s > 0
+                && ttl_s <= 300,
+            "invalid ID-JAG assertion parameters"
+        );
+        ensure!(
+            !act_chain.is_empty() && act_chain.len() <= 3,
+            "ID-JAG act chain must be non-empty and depth <= 3"
+        );
+        let mut seen = BTreeSet::new();
+        for hop in &act_chain {
+            ensure!(
+                !hop.trim().is_empty() && seen.insert(hop.as_str()),
+                "cyclic or empty hop in ID-JAG act chain"
+            );
+        }
+        let assertion = IdJagAssertion {
+            typ: ID_JAG_TYP.to_string(),
+            draft_version: ID_JAG_DRAFT.to_string(),
+            tenant: tenant.to_string(),
+            iss: idp_issuer_uri.to_string(),
+            sub: human_sub.to_string(),
+            root_principal_type: "Human".to_string(),
+            act_chain,
+            aud: resource_as_aud.to_string(),
+            target_resource: target_resource.to_string(),
+            scopes,
+            mfa_verified,
+            ca_policies_satisfied,
+            graph_rev,
+            jti,
+            iat: now,
+            exp: now + ttl_s,
+        };
+        let bytes = serde_json::to_vec(&("gatehouse.id_jag.v1", &assertion))?;
+        let signature = idp_key.sign(&bytes).as_ref().to_vec();
+        Ok(Self {
+            assertion,
+            signature,
+        })
+    }
+
+    pub fn verify(
+        &self,
+        expected_tenant: &str,
+        expected_idp_iss: &str,
+        expected_resource_as_aud: &str,
+        now: i64,
+        idp_pub_key: &Key,
+    ) -> Result<()> {
+        let a = &self.assertion;
+        ensure!(
+            a.typ == ID_JAG_TYP && a.draft_version == ID_JAG_DRAFT,
+            "invalid ID-JAG typ or draft version"
+        );
+        ensure!(
+            a.tenant == expected_tenant
+                && a.iss == expected_idp_iss
+                && a.aud == expected_resource_as_aud,
+            "ID-JAG tenant, issuer, or audience mismatch"
+        );
+        ensure!(
+            now >= a.iat && now < a.exp && a.exp - a.iat <= 300,
+            "ID-JAG expired or exceeds 300s ceiling"
+        );
+        let bytes = serde_json::to_vec(&("gatehouse.id_jag.v1", a))?;
+        UnparsedPublicKey::new(&ED25519, idp_pub_key)
+            .verify(&bytes, &self.signature)
+            .map_err(|_| anyhow::anyhow!("invalid IdP signature on ID-JAG assertion"))
+    }
+}
+
+/// Path B Step 2 (`RFC 7523` JWT-Bearer Grant) single-audience ephemeral access token minted by
+/// the target Resource Authorization Server after verifying the signed `ID-JAG` & Graph-Delta.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResourceAsAccessToken {
+    pub grant_type: String,
+    pub resource_as_aud: String,
+    pub target_resource: String,
+    pub sub: String,
+    pub act_chain: Vec<String>,
+    pub scopes: BTreeSet<String>,
+    pub token_id: String,
+    pub iat: i64,
+    pub exp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IdJagExchangeOutcome {
+    pub decision: AuthZenDecision,
+    pub access_token: Option<ResourceAsAccessToken>,
+}
+
+/// Step 2 (Resource AS `RFC 7523` JWT-Bearer Exchange): Verifies the IdP-signed `ID-JAG`,
+/// enforces MFA + Conditional Access + human-rooted acyclic `act` chain + decision-time
+/// Graph-Delta check, and mints a single-audience short-lived access token (TTL <= 300s).
+#[allow(clippy::too_many_arguments)]
+pub fn exchange_id_jag_rfc7523(
+    grant_type: &str,
+    signed_jag: &SignedIdJagAssertion,
+    expected_tenant: &str,
+    expected_idp_iss: &str,
+    expected_resource_as_aud: &str,
+    required_scope: &str,
+    is_tier0_target: bool,
+    now: i64,
+    ttl_s: i64,
+    idp_pub_key: &Key,
+    resource_as_key: &Ed25519KeyPair,
+    oracle: &dyn GraphDeltaOracle,
+) -> Result<IdJagExchangeOutcome> {
+    if grant_type != RFC7523_JWT_BEARER_GRANT {
+        return Ok(IdJagExchangeOutcome {
+            decision: AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "UNSUPPORTED_RFC7523_GRANT_TYPE".into(),
+                graph_delta_checked: false,
+            },
+            access_token: None,
+        });
+    }
+    if let Err(err) = signed_jag.verify(
+        expected_tenant,
+        expected_idp_iss,
+        expected_resource_as_aud,
+        now,
+        idp_pub_key,
+    ) {
+        return Ok(IdJagExchangeOutcome {
+            decision: AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: format!("ID_JAG_VERIFICATION_FAILED:{err}"),
+                graph_delta_checked: false,
+            },
+            access_token: None,
+        });
+    }
+    let a = &signed_jag.assertion;
+    if !a.mfa_verified || !a.ca_policies_satisfied {
+        return Ok(IdJagExchangeOutcome {
+            decision: AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "ID_JAG_CA_OR_MFA_FAILED".into(),
+                graph_delta_checked: false,
+            },
+            access_token: None,
+        });
+    }
+    if a.root_principal_type != "Human" || a.act_chain.is_empty() || a.act_chain.len() > 3 {
+        return Ok(IdJagExchangeOutcome {
+            decision: AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "ID_JAG_LINEAGE_INVARIANT_FAILED".into(),
+                graph_delta_checked: false,
+            },
+            access_token: None,
+        });
+    }
+    if !a.scopes.contains(required_scope) {
+        return Ok(IdJagExchangeOutcome {
+            decision: AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "ID_JAG_SCOPE_INSUFFICIENT".into(),
+                graph_delta_checked: false,
+            },
+            access_token: None,
+        });
+    }
+    let synthetic_req = AuthZenRequest {
+        spec: AUTHZEN_SPEC.to_string(),
+        subject_id: a.sub.clone(),
+        subject_type: a.root_principal_type.clone(),
+        resource_uri: a.target_resource.clone(),
+        tool_name: format!("id_jag.{}", a.target_resource),
+        tool_manifest: a.jti,
+        action_name: required_scope.to_string(),
+        has_side_effects: true,
+        is_tier0_tool: is_tier0_target,
+        parameters: BTreeMap::new(),
+    };
+    if oracle.creates_new_tier0_pair(&synthetic_req) {
+        return Ok(IdJagExchangeOutcome {
+            decision: AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "ID_JAG_DENIED_NEW_TIER0_PAIR".into(),
+                graph_delta_checked: true,
+            },
+            access_token: None,
+        });
+    }
+    let bounded_ttl = ttl_s.clamp(1, 300).min(a.exp.saturating_sub(now));
+    let digest = Sha256::digest(serde_json::to_vec(&(
+        "gatehouse.rfc7523.at.v1",
+        &a.jti,
+        &a.aud,
+        now,
+        resource_as_key.public_key().as_ref(),
+    ))?);
+    let token_id = format!(
+        "jag-at-{}",
+        digest
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    Ok(IdJagExchangeOutcome {
+        decision: AuthZenDecision {
+            verdict: GatewayVerdict::Permit,
+            reason: "ID_JAG_RFC7523_EXCHANGE_PERMITTED".into(),
+            graph_delta_checked: true,
+        },
+        access_token: Some(ResourceAsAccessToken {
+            grant_type: RFC7523_JWT_BEARER_GRANT.to_string(),
+            resource_as_aud: a.aud.clone(),
+            target_resource: a.target_resource.clone(),
+            sub: a.sub.clone(),
+            act_chain: a.act_chain.clone(),
+            scopes: a.scopes.clone(),
+            token_id,
+            iat: now,
+            exp: now + bounded_ttl,
+        }),
+    })
+}
+
 /// 5. M1 Egress Proxy with short-lived credential injection:
 ///    Ensures the agent never holds the SaaS secret and injects an ephemeral token only after
 ///    policy + graph-delta approval.
@@ -478,4 +899,562 @@ pub fn evaluate_m1_egress_injection(
         injected_ephemeral_token_id: Some(token_id),
         reason: "EPHEMERAL_TOKEN_INJECTED".into(),
     })
+}
+
+/// Path D: Full M1 HSM Egress Broker execution producing an independent signed `Usage` receipt
+/// for `POST /v3/usage` reconciliation. Agent never sees or holds the upstream secret.
+#[derive(Debug, Clone)]
+pub struct M1BrokerRequest<'a> {
+    pub tenant: &'a str,
+    pub authority_digest: Key,
+    pub nonce: Key,
+    pub context: &'a str,
+    pub downstream: &'a str,
+    pub operation: &'a str,
+    pub target_saas: &'a str,
+    pub agent_sent_static_secret: bool,
+    pub issuer_key: &'a Key,
+    pub graph_key: &'a Key,
+    pub sender_key: &'a Key,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct M1BrokerExecution {
+    pub injection: EgressInjectionResult,
+    pub usage_receipt: Option<irongraph_wire::Signed<irongraph_wire::Usage>>,
+}
+
+pub fn execute_m1_egress_broker(
+    req: &M1BrokerRequest<'_>,
+    decision: &AuthZenDecision,
+    broker_hsm_key: &Ed25519KeyPair,
+    succeeded: bool,
+    now: i64,
+) -> Result<M1BrokerExecution> {
+    let broker_pub = broker_hsm_key.public_key().as_ref();
+    ensure!(
+        broker_pub != req.issuer_key && broker_pub != req.graph_key && broker_pub != req.sender_key,
+        "M1 egress broker key must be cryptographically independent from issuer, graph, and sender"
+    );
+    let injection = evaluate_m1_egress_injection(
+        req.agent_sent_static_secret,
+        decision,
+        broker_hsm_key,
+        req.target_saas,
+        now,
+    )?;
+    if !injection.permitted {
+        return Ok(M1BrokerExecution {
+            injection,
+            usage_receipt: None,
+        });
+    }
+    let request_id = injection
+        .injected_ephemeral_token_id
+        .clone()
+        .unwrap_or_else(|| "eph-unknown".to_string());
+    let receipt = irongraph_wire::Signed::sign(
+        req.tenant,
+        "irongraph",
+        now,
+        now.checked_add(300)
+            .ok_or_else(|| anyhow::anyhow!("clock overflow"))?,
+        irongraph_wire::Usage {
+            authority: req.authority_digest,
+            nonce: req.nonce,
+            context: req.context.to_string(),
+            downstream: req.downstream.to_string(),
+            operation: req.operation.to_string(),
+            target: req.target_saas.to_string(),
+            request_id,
+            succeeded,
+        },
+        broker_hsm_key,
+    )?;
+    Ok(M1BrokerExecution {
+        injection,
+        usage_receipt: Some(receipt),
+    })
+}
+
+/// 5b. DepthSimplex One-Way Session Risk Ratchet (DEPLOY.md §7.4 & comments.md §4):
+/// Cumulative session risk can ONLY ratchet upward within a session — benign follow-up turns
+/// can NEVER reset or reduce peak risk. Once locked, privileged tools remain locked until an
+/// authenticated human quorum explicitly resets the session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DepthSimplexSessionRatchet {
+    pub session_id: String,
+    pub peak_anomaly_bp: u16,
+    pub peak_divergence_bp: u16,
+    pub anomaly_lock_threshold_bp: u16,
+    pub divergence_lock_threshold_bp: u16,
+    pub locked: bool,
+    pub turns_recorded: u64,
+}
+
+impl DepthSimplexSessionRatchet {
+    pub fn new(session_id: impl Into<String>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            peak_anomaly_bp: 0,
+            peak_divergence_bp: 0,
+            anomaly_lock_threshold_bp: 7500,
+            divergence_lock_threshold_bp: 8000,
+            locked: false,
+            turns_recorded: 0,
+        }
+    }
+
+    /// Monotonically ratchets session risk upward; returns `true` if the session is now locked.
+    pub fn record_turn(&mut self, anomaly_bp: u16, divergence_bp: u16) -> bool {
+        self.turns_recorded = self.turns_recorded.saturating_add(1);
+        self.peak_anomaly_bp = self.peak_anomaly_bp.max(anomaly_bp.min(10000));
+        self.peak_divergence_bp = self.peak_divergence_bp.max(divergence_bp.min(10000));
+        if self.peak_anomaly_bp >= self.anomaly_lock_threshold_bp
+            || self.peak_divergence_bp >= self.divergence_lock_threshold_bp
+        {
+            self.locked = true;
+        }
+        self.locked
+    }
+
+    /// Only an authenticated human quorum reset may unlock a ratcheted session.
+    pub fn human_reset(&mut self, human_quorum_verified: bool) -> Result<()> {
+        ensure!(
+            human_quorum_verified,
+            "DepthSimplex session ratchet requires verified human quorum to reset"
+        );
+        self.peak_anomaly_bp = 0;
+        self.peak_divergence_bp = 0;
+        self.locked = false;
+        Ok(())
+    }
+}
+
+/// 6. CaMeL Signed Provenance Labels (comments.md §1.3 & §3):
+///    Orchestrator binds taint metadata to exact canonical argument bytes.
+///    Missing or invalid provenance signatures default strictly to FULLY TAINTED!
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProvenanceLabel {
+    pub canonical_args_digest: Key,
+    pub tainted_fields: BTreeSet<String>,
+    pub data_classification_ceiling: String,
+    pub issued_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedProvenance {
+    pub label: ProvenanceLabel,
+    pub signature: Vec<u8>,
+}
+
+impl SignedProvenance {
+    pub fn sign(
+        raw_args: &[u8],
+        tainted_fields: BTreeSet<String>,
+        data_classification_ceiling: &str,
+        issued_at: i64,
+        orchestrator_key: &Ed25519KeyPair,
+    ) -> Result<Self> {
+        let label = ProvenanceLabel {
+            canonical_args_digest: Sha256::digest(raw_args).into(),
+            tainted_fields,
+            data_classification_ceiling: data_classification_ceiling.to_string(),
+            issued_at,
+        };
+        let bytes = serde_json::to_vec(&("gatehouse.camel.provenance.v1", &label))?;
+        let signature = orchestrator_key.sign(&bytes).as_ref().to_vec();
+        Ok(Self { label, signature })
+    }
+
+    pub fn verify(&self, raw_args: &[u8], orchestrator_pub_key: &Key) -> Result<()> {
+        let expected: Key = Sha256::digest(raw_args).into();
+        ensure!(
+            self.label.canonical_args_digest == expected,
+            "provenance digest mismatch against canonical arguments"
+        );
+        let bytes = serde_json::to_vec(&("gatehouse.camel.provenance.v1", &self.label))?;
+        UnparsedPublicKey::new(&ED25519, orchestrator_pub_key)
+            .verify(&bytes, &self.signature)
+            .map_err(|_| anyhow::anyhow!("invalid CaMeL provenance signature"))
+    }
+}
+
+/// Narrow, typed deterministic declassifier (comments.md §4): clears taint on a specific field
+/// ONLY when the raw value strictly parses into a closed, verified domain.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DeclassifierRule {
+    StrictUuid,
+    ClosedEnum(BTreeSet<String>),
+    AllowlistedDomain(BTreeSet<String>),
+}
+
+impl DeclassifierRule {
+    pub fn can_declassify(&self, value: &str) -> bool {
+        let v = value.trim();
+        match self {
+            Self::StrictUuid => {
+                // Canonical 36-char hyphenated UUIDv4/v7 format: 8-4-4-4-12 hex chars
+                if v.len() != 36 {
+                    return false;
+                }
+                for (i, b) in v.bytes().enumerate() {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        if b != b'-' {
+                            return false;
+                        }
+                    } else if !b.is_ascii_hexdigit() {
+                        return false;
+                    }
+                }
+                true
+            }
+            Self::ClosedEnum(allowed) => allowed.contains(v),
+            Self::AllowlistedDomain(domains) => {
+                // Reject whitespace, control chars, backslashes, or punycode homograph smuggling
+                if v.is_empty()
+                    || v.bytes()
+                        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+                    || v.contains('\\')
+                {
+                    return false;
+                }
+                let host = if let Some(rest) = v.strip_prefix("https://") {
+                    let authority = rest.split('/').next().unwrap_or("");
+                    // Hard-reject userinfo (`https://acme.com@evil.com`), ports, queries, fragments
+                    if authority.contains('@')
+                        || authority.contains(':')
+                        || authority.contains('?')
+                        || authority.contains('#')
+                    {
+                        return false;
+                    }
+                    authority
+                } else if v.contains("://") {
+                    // Reject non-HTTPS schemes (http://, javascript://, file://, etc.)
+                    return false;
+                } else if let Some((local, dom)) = v.split_once('@') {
+                    // Reject multiple '@' or invalid email local-part / domain characters
+                    if local.is_empty()
+                        || dom.contains('@')
+                        || dom.contains('/')
+                        || dom.contains(':')
+                        || !local.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-')
+                        })
+                    {
+                        return false;
+                    }
+                    dom
+                } else {
+                    if v.contains('/') || v.contains(':') || v.contains('?') || v.contains('#') {
+                        return false;
+                    }
+                    v
+                };
+                let host_lc = host.to_ascii_lowercase();
+                if host_lc.is_empty()
+                    || host_lc.starts_with('.')
+                    || host_lc.ends_with('.')
+                    || host_lc.contains("..")
+                    || host_lc.split('.').any(|lbl| {
+                        lbl.is_empty()
+                            || lbl.starts_with("xn--")
+                            || !lbl.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+                {
+                    return false;
+                }
+                domains.contains(&host_lc)
+            }
+        }
+    }
+}
+
+/// 7. Hardened COAZ-MCP `_meta` Pinning (comments.md §1.4):
+///    Pins BOTH the tool manifest digest AND the `_meta["net.openid.authzen/coaz-mcp"]` CEL digest,
+///    and hard-rejects any server-declared `subject.id` override!
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CoazMetaDescriptor {
+    pub cel_expression: String,
+    pub overrides_subject_id: bool,
+}
+
+impl CoazMetaDescriptor {
+    pub fn digest(&self) -> Key {
+        Sha256::digest(
+            serde_json::to_vec(&(
+                "coaz-mcp.meta.v1",
+                &self.cel_expression,
+                self.overrides_subject_id,
+            ))
+            .expect("serializable"),
+        )
+        .into()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PinnedToolManifest {
+    pub manifest_digest: Key,
+    pub pinned_coaz_meta_digest: Key,
+    /// Policy-designated egress/exfiltration sink parameter names (e.g., `recipient`, `body`, `url`).
+    pub sink_fields: BTreeSet<String>,
+    /// Optional narrow deterministic declassifiers per parameter field.
+    pub declassifiers: BTreeMap<String, DeclassifierRule>,
+}
+
+/// 8. Gateway-Side Deterministic Effect Parser (comments.md §1.4):
+///    Never trusts agent- or server-declared `has_side_effects`!
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum GatewayParsedEffect {
+    ReadOnly,
+    ControlPlaneMutation,
+    DataPlaneSideEffect,
+    OpaqueFailClosed,
+}
+
+/// Deterministically classifies a tool invocation's real effect on the gateway side.
+pub fn parse_gateway_effect(tool_name: &str, action_name: &str) -> GatewayParsedEffect {
+    let tool_lc = tool_name.to_ascii_lowercase();
+    let act_lc = action_name.to_ascii_lowercase();
+    // Opaque general-purpose side-effecting tools MUST fail closed / require approval grant!
+    if matches!(
+        tool_lc.as_str(),
+        "shell"
+            | "bash"
+            | "run_bash"
+            | "exec"
+            | "code_exec"
+            | "python_exec"
+            | "run_command"
+            | "ssh_exec"
+            | "http_request"
+            | "curl"
+            | "arbitrary_sql"
+            | "raw_sql"
+            | "graphql_mutate"
+            | "graphql_query_raw"
+            | "eval"
+    ) || tool_lc.starts_with("shell.")
+        || tool_lc.starts_with("http.")
+    {
+        return GatewayParsedEffect::OpaqueFailClosed;
+    }
+    // Known control-plane tool schemas drive the graph-delta check deterministically
+    let is_cp = tool_lc.starts_with("aws.iam.")
+        || tool_lc.starts_with("okta.")
+        || tool_lc.starts_with("entra.")
+        || tool_lc.starts_with("github.iam")
+        || tool_lc.starts_with("github.merge")
+        || tool_lc.starts_with("k8s.rbac.")
+        || tool_lc.contains("iam_edit")
+        || tool_lc.contains("policy");
+    if is_cp {
+        if matches!(act_lc.as_str(), "read" | "get" | "list" | "describe") {
+            return GatewayParsedEffect::ReadOnly;
+        }
+        return GatewayParsedEffect::ControlPlaneMutation;
+    }
+    if matches!(
+        act_lc.as_str(),
+        "send" | "post" | "write" | "comment" | "delete" | "create" | "update" | "publish"
+    ) || tool_lc.contains("send")
+        || tool_lc.contains("post_message")
+        || tool_lc.contains("comment")
+    {
+        return GatewayParsedEffect::DataPlaneSideEffect;
+    }
+    GatewayParsedEffect::ReadOnly
+}
+
+/// Complete M3 invocation context evaluated by `GatewayReplica::evaluate_m3_tool_call`.
+#[derive(Debug, Clone)]
+pub struct M3CallContext<'a> {
+    pub pinned: &'a PinnedToolManifest,
+    pub server_coaz_meta: &'a CoazMetaDescriptor,
+    pub required_scope: &'a str,
+    pub forbidden_param_values: &'a BTreeMap<String, BTreeSet<String>>,
+    pub raw_args: &'a [u8],
+    pub provenance: Option<&'a SignedProvenance>,
+    pub orchestrator_key: &'a Key,
+    pub human_approval_grant_verified: bool,
+    /// Dedicated `Txn-Token` HTTP header transport check (never carried in `Authorization`).
+    pub uses_dedicated_txn_header: bool,
+    pub max_act_depth: usize,
+    pub now: i64,
+    pub issuer_key: &'a Key,
+}
+
+impl GatewayReplica {
+    /// Hardened M3 Gatehouse v2 evaluation (comments.md §1.3, §1.4, §3):
+    /// 1. Enforces dedicated `Txn-Token` header separation & bounded RFC 8693 `act` chain depth.
+    /// 2. Pins both tool manifest AND COAZ-MCP `_meta` CEL digest; hard-bans `subject.id` overrides.
+    /// 3. Verifies signed CaMeL provenance (missing/invalid defaults to FULLY TAINTED!), applies
+    ///    typed deterministic declassifiers, and blocks tainted sinks unless human-approved.
+    /// 4. Uses gateway-side deterministic effect parser (opaque tools fail closed; control-plane
+    ///    mutations always trigger decision-time graph-delta check regardless of caller claim!).
+    pub fn evaluate_m3_tool_call(
+        &self,
+        req: &AuthZenRequest,
+        txn: &SignedTxnToken,
+        ctx: &M3CallContext<'_>,
+        oracle: &dyn GraphDeltaOracle,
+    ) -> AuthZenDecision {
+        if !ctx.uses_dedicated_txn_header {
+            return AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "TXN_TOKEN_MUST_USE_DEDICATED_HEADER".into(),
+                graph_delta_checked: false,
+            };
+        }
+        if !txn.token.is_human_rooted() {
+            return AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "ACT_CHAIN_NOT_HUMAN_ROOTED".into(),
+                graph_delta_checked: false,
+            };
+        }
+        if !txn.token.is_act_chain_acyclic() {
+            return AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "ACT_CHAIN_CYCLE_DETECTED".into(),
+                graph_delta_checked: false,
+            };
+        }
+        if txn.token.act_chain.len() > ctx.max_act_depth {
+            return AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "ACT_CHAIN_DEPTH_EXCEEDED".into(),
+                graph_delta_checked: false,
+            };
+        }
+        // Hard-ban server-declared COAZ-MCP subject.id override (comments.md §1.4)!
+        if ctx.server_coaz_meta.overrides_subject_id {
+            return AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "COAZ_SUBJECT_ID_OVERRIDE_FORBIDDEN".into(),
+                graph_delta_checked: false,
+            };
+        }
+        if ctx.server_coaz_meta.digest() != ctx.pinned.pinned_coaz_meta_digest {
+            return AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "COAZ_META_CEL_PIN_MISMATCH".into(),
+                graph_delta_checked: false,
+            };
+        }
+        // Anchor subject strictly to validated Transaction Token `sub`
+        if req.subject_id != txn.token.sub {
+            return AuthZenDecision {
+                verdict: GatewayVerdict::Deny,
+                reason: "SUBJECT_NOT_ANCHORED_TO_TXN_TOKEN".into(),
+                graph_delta_checked: false,
+            };
+        }
+
+        // Base checks (Tier-0 fail-closed, suspension, manifest pin, Txn-Token verify, scope, COAZ params)
+        // Note: pass `has_side_effects: false` to base check so the gateway-side deterministic parser
+        // drives effect enforcement exclusively below!
+        let base_req = AuthZenRequest {
+            has_side_effects: false,
+            ..req.clone()
+        };
+        let base_dec = self.evaluate_tool_call(
+            &base_req,
+            txn,
+            &ctx.pinned.manifest_digest,
+            ctx.required_scope,
+            ctx.forbidden_param_values,
+            ctx.raw_args,
+            ctx.now,
+            ctx.issuer_key,
+            oracle,
+        );
+        if base_dec.verdict != GatewayVerdict::Permit {
+            return base_dec;
+        }
+
+        // CaMeL Taint Tracking: missing or invalid provenance signature defaults to ALL parameters tainted!
+        let mut effective_tainted: BTreeSet<String> = txn.token.rctx_tainted_fields.clone();
+        match ctx.provenance {
+            Some(prov) if prov.verify(ctx.raw_args, ctx.orchestrator_key).is_ok() => {
+                effective_tainted.extend(prov.label.tainted_fields.iter().cloned());
+            }
+            _ => {
+                // Fail-closed: unsigned or missing provenance marks every parameter tainted!
+                effective_tainted.extend(req.parameters.keys().cloned());
+            }
+        }
+        // Apply narrow typed deterministic declassifiers where configured
+        for (field, rule) in &ctx.pinned.declassifiers {
+            if effective_tainted.contains(field) {
+                if let Some(val) = req.parameters.get(field) {
+                    if rule.can_declassify(val) {
+                        effective_tainted.remove(field);
+                    }
+                }
+            }
+        }
+        // Block tainted fields reaching policy-designated sinks unless human approval grant verified
+        for sink in &ctx.pinned.sink_fields {
+            if req.parameters.contains_key(sink)
+                && effective_tainted.contains(sink)
+                && !ctx.human_approval_grant_verified
+            {
+                return AuthZenDecision {
+                    verdict: GatewayVerdict::StepUpRequired,
+                    reason: format!("CAMEL_TAINTED_SINK_BLOCKED:{sink}"),
+                    graph_delta_checked: false,
+                };
+            }
+        }
+
+        // Gateway-side deterministic effect parser (never trusts caller-claimed `has_side_effects`!)
+        match parse_gateway_effect(&req.tool_name, &req.action_name) {
+            GatewayParsedEffect::OpaqueFailClosed => {
+                if !ctx.human_approval_grant_verified {
+                    return AuthZenDecision {
+                        verdict: GatewayVerdict::StepUpRequired,
+                        reason: "OPAQUE_TOOL_FAIL_CLOSED_APPROVAL_REQUIRED".into(),
+                        graph_delta_checked: false,
+                    };
+                }
+                AuthZenDecision {
+                    verdict: GatewayVerdict::Permit,
+                    reason: "OPAQUE_TOOL_APPROVED_BY_HUMAN_GRANT".into(),
+                    graph_delta_checked: false,
+                }
+            }
+            GatewayParsedEffect::ControlPlaneMutation => {
+                if oracle.creates_new_tier0_pair(req) && !ctx.human_approval_grant_verified {
+                    return AuthZenDecision {
+                        verdict: if req.is_tier0_tool {
+                            GatewayVerdict::Deny
+                        } else {
+                            GatewayVerdict::StepUpRequired
+                        },
+                        reason: "GRAPH_DELTA_NEW_TIER0_PAIR".into(),
+                        graph_delta_checked: true,
+                    };
+                }
+                AuthZenDecision {
+                    verdict: GatewayVerdict::Permit,
+                    reason: "M3_CONTROL_PLANE_PERMIT".into(),
+                    graph_delta_checked: true,
+                }
+            }
+            GatewayParsedEffect::DataPlaneSideEffect => AuthZenDecision {
+                verdict: GatewayVerdict::Permit,
+                reason: "M3_DATA_PLANE_PERMIT".into(),
+                graph_delta_checked: false,
+            },
+            GatewayParsedEffect::ReadOnly => AuthZenDecision {
+                verdict: GatewayVerdict::Permit,
+                reason: "M3_READ_ONLY_PERMIT".into(),
+                graph_delta_checked: false,
+            },
+        }
+    }
 }
