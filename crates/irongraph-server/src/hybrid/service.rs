@@ -1,9 +1,9 @@
 //! Single-tenant signed ingestion and at-least-once case delivery.
 //! No network I/O inside a SQLite transaction or the journal mutex.
 use super::*;
-use crate::access::{protect, Access};
+use crate::access::{protect, Access, AuthenticatedPrincipal};
 use axum::{
-    extract::State,
+    extract::{Extension, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -449,6 +449,105 @@ async fn v3_maturity(State(state): State<Service>) -> Response {
     }
 }
 
+async fn v3_trust_epoch(State(state): State<Service>, body: axum::body::Bytes) -> Response {
+    let signed: governance_epoch::SignedTrustEpoch = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            tracing::warn!(error = %err, "rejected malformed /v3/governance/trust-epoch");
+            return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+        }
+    };
+    let res = state.with(move |j| j.apply_trust_epoch(signed)).await;
+    state.invalidate_health();
+    match res {
+        Ok(epoch) => reply(
+            StatusCode::OK,
+            json!({"applied": true, "trust_epoch": epoch}),
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, "rejected /v3/governance/trust-epoch");
+            reply(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"error": err.to_string()}),
+            )
+        }
+    }
+}
+
+async fn v3_dark_transition(State(state): State<Service>, body: axum::body::Bytes) -> Response {
+    let req: governance_epoch::DarkTransitionRequest = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            tracing::warn!(error = %err, "rejected malformed /v3/dark-identities/transition");
+            return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+        }
+    };
+    let res = state.with(move |j| j.record_dark_transition(req)).await;
+    state.invalidate_health();
+    match res {
+        Ok(case) => reply(StatusCode::OK, json!({"updated": true, "case": case})),
+        Err(err) => {
+            tracing::warn!(error = %err, "rejected /v3/dark-identities/transition");
+            reply(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"error": err.to_string()}),
+            )
+        }
+    }
+}
+
+async fn v3_feedback_submit(
+    State(state): State<Service>,
+    Extension(principal): Extension<AuthenticatedPrincipal>,
+    body: axum::body::Bytes,
+) -> Response {
+    let req: governance_epoch::V3FeedbackSubmitRequest = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+    };
+    let now = chrono::Utc::now().timestamp();
+    match state
+        .with(move |j| j.submit_v3_feedback(&req, &principal, now))
+        .await
+    {
+        Ok(id) => reply(StatusCode::OK, json!({"feedback_id": id})),
+        Err(err) => reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error": err.to_string()}),
+        ),
+    }
+}
+
+async fn v3_feedback_confirm(
+    State(state): State<Service>,
+    Extension(principal): Extension<AuthenticatedPrincipal>,
+    body: axum::body::Bytes,
+) -> Response {
+    let req: governance_epoch::V3FeedbackConfirmRequest = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+    };
+    let now = chrono::Utc::now().timestamp();
+    match state
+        .with(move |j| j.confirm_v3_feedback(&req.feedback_id, &principal, now))
+        .await
+    {
+        Ok(()) => reply(StatusCode::OK, json!({"confirmed": true})),
+        Err(err) => reply(StatusCode::FORBIDDEN, json!({"error": err.to_string()})),
+    }
+}
+
+async fn v3_calibrator_refit(State(state): State<Service>) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    match state.with(move |j| j.refit_v3_calibrator(now)).await {
+        Ok(val) => reply(StatusCode::OK, val),
+        Err(err) => reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error": err.to_string()}),
+        ),
+    }
+}
+
 pub fn router(state: Service, access: Access) -> Result<Router> {
     ensure!(
         state
@@ -472,6 +571,11 @@ pub fn router(state: Service, access: Access) -> Result<Router> {
             .route("/v3/connectors/format", post(v3_connector_format))
             .route("/v3/cases", get(cases))
             .route("/v3/dark-identities", get(v3_dark_identities))
+            .route("/v3/dark-identities/transition", post(v3_dark_transition))
+            .route("/v3/governance/trust-epoch", post(v3_trust_epoch))
+            .route("/v3/feedback/submit", post(v3_feedback_submit))
+            .route("/v3/feedback/confirm", post(v3_feedback_confirm))
+            .route("/v3/calibrator/refit", post(v3_calibrator_refit))
             .route("/v3/maturity", get(v3_maturity))
             .route("/v3/live", get(|| async { StatusCode::NO_CONTENT }))
             .route("/v3/ready", get(ready))
@@ -754,7 +858,14 @@ pub async fn listen(
                 if poll(&client, &db, name.clone(), &endpoint).await.is_err() {
                     tracing::warn!(producer=%name,"feed failed, retrying durable cursor");
                 }
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                let producer_for_wfq = name.clone();
+                let wait_s = db
+                    .with(move |j| {
+                        j.wfq_poll_interval_s(&producer_for_wfq, chrono::Utc::now().timestamp())
+                    })
+                    .await
+                    .unwrap_or(15);
+                tokio::time::sleep(Duration::from_secs(wait_s)).await;
             }
         });
     }

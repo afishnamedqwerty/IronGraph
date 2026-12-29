@@ -48,10 +48,19 @@ static_resources:
                         max_request_bytes: 65536
                         allow_partial_message: false
                         pack_as_bytes: true
-                      grpc_service:
-                        envoy_grpc:
-                          cluster_name: irongraph_gatehouse_pep
-                        timeout: 0.5s
+                      http_service:
+                        server_uri:
+                          uri: "http://irongraph-gatehouse-pep.irongraph-t0.svc.cluster.local:9001"
+                          cluster: irongraph_gatehouse_pep
+                          timeout: 0.5s
+                        path_prefix: "/ext_authz"
+                        authorization_request:
+                          allowed_headers:
+                            patterns:
+                              - exact: "txn-token"
+                              - exact: "dpop"
+                              - exact: "x-irongraph-provenance"
+                              - exact: "x-irongraph-tenant"
                       include_peer_certificate: true
                   - name: envoy.filters.http.local_ratelimit
                     typed_config:
@@ -68,11 +77,6 @@ static_resources:
     - name: irongraph_gatehouse_pep
       connect_timeout: 0.25s
       type: STRICT_DNS
-      typed_extension_protocol_options:
-        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
-          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
-          explicit_http_config:
-            http2_protocol_options: {}
       load_assignment:
         cluster_name: irongraph_gatehouse_pep
         endpoints:

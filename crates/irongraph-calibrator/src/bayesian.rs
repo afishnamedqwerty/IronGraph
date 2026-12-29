@@ -227,8 +227,13 @@ impl HierarchicalBayesianCalibrator {
     ) -> CalibrationResult {
         let trigger_key = Self::primary_trigger_key(&payload.trigger_types);
         let raw_s = Self::compute_pooled_log_odds(payload, verdict, diag);
+        self.score_log_odds(&trigger_key, raw_s)
+    }
 
-        let post = self.per_trigger.get(&trigger_key);
+    /// Scores a precomputed pooled log-odds value using the fitted Hierarchical Bayesian (Regime 1)
+    /// or Per-Trigger Isotonic (Regime 2) posterior for `trigger_key`.
+    pub fn score_log_odds(&self, trigger_key: &str, raw_s: f64) -> CalibrationResult {
+        let post = self.per_trigger.get(trigger_key);
         let (regime, mean_p, lower_10_p, ci_width_p, ece_alert) = match post {
             Some(p)
                 if p.n_real_tp >= REGIME2_MIN_REAL_TPS
@@ -238,7 +243,6 @@ impl HierarchicalBayesianCalibrator {
                 let iso = p.isotonic.as_ref().unwrap();
                 let sig_s = sigmoid(raw_s);
                 let mean = iso.predict(sig_s);
-                // Beta-binomial Wilson uncertainty width from empirical sample size
                 let n_eff = (p.n_real_tp + p.n_real_neg) as f64;
                 let se = (mean * (1.0 - mean) / n_eff.max(1.0)).sqrt();
                 let lower10 = (mean - 1.2816 * se).clamp(0.0, 1.0);
@@ -253,7 +257,6 @@ impl HierarchicalBayesianCalibrator {
                 )
             }
             _ => {
-                // Regime 1: Hierarchical Bayesian Platt/Beta shrinkage toward global enterprise prior
                 let (alpha_k, beta_k, n_k) = match post {
                     Some(p) => {
                         let n = (p.n_real_tp + p.n_real_neg) as f64;
@@ -268,7 +271,6 @@ impl HierarchicalBayesianCalibrator {
                 let eta = alpha_k * raw_s + beta_k;
                 let mean = sigmoid(eta);
 
-                // Posterior variance in logit space shrinks with effective real sample count + prior precision
                 let effective_n = n_k + self.shrinkage_tau;
                 let var_eta = (1.0 + 0.15 * raw_s * raw_s) / effective_n.max(10.0);
                 let sd_eta = var_eta.sqrt();
@@ -294,7 +296,7 @@ impl HierarchicalBayesianCalibrator {
             posterior_mean_prob: mean_p,
             raw_pooled_log_odds: raw_s,
             regime,
-            trigger_key,
+            trigger_key: trigger_key.to_string(),
             ece_alert_triggered: ece_alert,
         }
     }

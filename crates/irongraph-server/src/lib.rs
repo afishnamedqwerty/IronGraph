@@ -18,3 +18,4 @@ pub mod governance;
 pub mod hybrid;
 
 pub mod access;
+pub mod pep;

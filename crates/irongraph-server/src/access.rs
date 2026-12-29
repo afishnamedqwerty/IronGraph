@@ -78,6 +78,11 @@ fn required(path: &str) -> Role {
     match path {
         "/v3/pages" | "/v3/usage" | "/v1/telemetry/raw" => Role::Ingest,
         "/v3/triage"
+        | "/v3/governance/trust-epoch"
+        | "/v3/dark-identities/transition"
+        | "/v3/feedback/submit"
+        | "/v3/feedback/confirm"
+        | "/v3/calibrator/refit"
         | "/v1/cedar/rollout-mode"
         | "/v1/triage/situation"
         | "/v1/calibrator/refit"

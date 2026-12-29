@@ -5,6 +5,7 @@ mod authority;
 pub mod cognitive;
 pub mod cutover;
 mod decision;
+pub mod governance_epoch;
 pub mod health;
 pub mod lifecycle;
 pub mod maturity;
@@ -202,10 +203,93 @@ pub struct Journal {
     cache: std::sync::Mutex<VerifiedCache>,
 }
 
-#[derive(Default)]
 struct VerifiedCache {
     rows: Vec<(i64, Page)>,
     sequences: BTreeMap<String, i64>,
+    incremental: irongraph_graph::IncrementalGraphEngine,
+    incremental_revision: i64,
+    batches_since_oracle: u64,
+    oracle_divergences: u64,
+}
+
+impl VerifiedCache {
+    fn new(sinks: BTreeSet<String>) -> Self {
+        Self {
+            rows: Vec::new(),
+            sequences: BTreeMap::new(),
+            incremental: irongraph_graph::IncrementalGraphEngine::new(sinks),
+            incremental_revision: 0,
+            batches_since_oracle: 0,
+            oracle_divergences: 0,
+        }
+    }
+
+    pub(super) fn reset_incremental(&mut self, sinks: BTreeSet<String>) {
+        self.incremental = irongraph_graph::IncrementalGraphEngine::new(sinks);
+        self.incremental_revision = 0;
+        self.batches_since_oracle = 0;
+    }
+
+    /// Incrementally apply any unapplied pages in `self.rows` to the Stage B `IncrementalGraphEngine`
+    /// and run periodic full-rebuild oracle verification (P0 freeze on divergence).
+    fn sync_incremental(&mut self) {
+        const ORACLE_INTERVAL: u64 = 25;
+        let start = self
+            .rows
+            .partition_point(|(rev, _)| *rev <= self.incremental_revision);
+        if start >= self.rows.len() {
+            return;
+        }
+        let mut mutations = Vec::new();
+        let mut max_rev = self.incremental_revision;
+        let mut max_ts = 0i64;
+        for (rev, page) in &self.rows[start..] {
+            max_rev = max_rev.max(*rev);
+            max_ts = max_ts.max(page.observed_at);
+            for ch in &page.changes {
+                let id = ch.relation();
+                match ch.decision {
+                    Decision::Verified => mutations.push(irongraph_graph::GraphMutation::Upsert(
+                        irongraph_graph::IncrementalEdge {
+                            id,
+                            from: ch.from.clone(),
+                            to: ch.to.clone(),
+                            kind: ch.kind.clone(),
+                            producer: page.producer.clone(),
+                            hop_cost: usize::from(ch.kind != "MEMBER_OF"),
+                            valid_from: ch.valid_from,
+                            valid_until: ch.valid_until,
+                            guard: ch
+                                .guard
+                                .as_ref()
+                                .map(|g| g.verdict)
+                                .unwrap_or(irongraph_lineage::GuardVerdict::Allowed),
+                            conjunctive_group: None,
+                            observed_legit_consumers: 0,
+                            registry_base_effort: 1,
+                        },
+                    )),
+                    Decision::Delete => {
+                        mutations.push(irongraph_graph::GraphMutation::Withdraw { edge_id: id });
+                    }
+                    Decision::Unknown | Decision::Denied => {}
+                }
+            }
+        }
+        if !mutations.is_empty() {
+            let from_rev = (self.incremental_revision + 1).max(1) as u64;
+            self.incremental
+                .apply_micro_batch(from_rev, max_rev.max(1) as u64, mutations, max_ts);
+            self.batches_since_oracle = self.batches_since_oracle.saturating_add(1);
+            if self.batches_since_oracle >= ORACLE_INTERVAL {
+                self.batches_since_oracle = 0;
+                if self.incremental.verify_against_full_rebuild().is_err() {
+                    self.oracle_divergences = self.oracle_divergences.saturating_add(1);
+                }
+            }
+        }
+        self.incremental_revision = max_rev;
+    }
 }
 
 #[derive(Serialize)]
@@ -295,6 +379,7 @@ fn sync_rows(
         cache.rows.extend(extra);
         cache.sequences = seqs;
     }
+    cache.sync_incremental();
     let end = cache.rows.partition_point(|(rev, _)| *rev <= up_to);
     Ok(cache.rows[..end].to_vec())
 }
@@ -366,7 +451,12 @@ impl Journal {
             CREATE TABLE IF NOT EXISTS monitored(fault TEXT PRIMARY KEY,id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS active_signals (fingerprint TEXT PRIMARY KEY,seen INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY,revision INTEGER NOT NULL,payload BLOB NOT NULL,receipt TEXT);
-            CREATE TABLE IF NOT EXISTS triage_ledger (sequence INTEGER PRIMARY KEY,case_id TEXT NOT NULL,revision INTEGER NOT NULL,recorded_at INTEGER NOT NULL,prev_sha256 TEXT NOT NULL,entry_sha256 TEXT NOT NULL,payload BLOB NOT NULL);")?;
+            CREATE TABLE IF NOT EXISTS triage_ledger (sequence INTEGER PRIMARY KEY,case_id TEXT NOT NULL,revision INTEGER NOT NULL,recorded_at INTEGER NOT NULL,prev_sha256 TEXT NOT NULL,entry_sha256 TEXT NOT NULL,payload BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS trust_epochs (epoch INTEGER PRIMARY KEY, recorded_at INTEGER NOT NULL, envelope BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS dark_transitions (id INTEGER PRIMARY KEY AUTOINCREMENT, dark_id TEXT NOT NULL, recorded_at INTEGER NOT NULL, payload BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS v3_feedback (id TEXT PRIMARY KEY, case_id TEXT NOT NULL, trigger_key TEXT NOT NULL, pooled_log_odds REAL NOT NULL, verdict_correct INTEGER NOT NULL, submitter_principal TEXT NOT NULL, submitter_group TEXT NOT NULL, submitted_at INTEGER NOT NULL, confirmer_principal TEXT, confirmer_group TEXT, confirmed_at INTEGER);
+            CREATE TABLE IF NOT EXISTS v3_calibrator_state (slot INTEGER PRIMARY KEY CHECK(slot=1), updated_at INTEGER NOT NULL, state BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS v3_action_velocity (id INTEGER PRIMARY KEY AUTOINCREMENT, partition TEXT NOT NULL, action TEXT NOT NULL, recorded_at INTEGER NOT NULL);")?;
         let pin = digest(&(&trust, &registry.digest));
         conn.execute("INSERT OR IGNORE INTO binding VALUES (1,?)", [&pin])?;
         let bound: String =
@@ -375,15 +465,46 @@ impl Journal {
             bound == pin,
             "tenant, trust or contract changed. Replay in a new journal"
         );
-        // Cryptographically verify every existing row on disk once upon open.
-        let mut sequences = BTreeMap::new();
-        let rows = history_since(&conn, &trust, 0, i64::MAX, &mut sequences, 0)?;
-        Ok(Self {
+        // Construct journal, replay dynamic dual-admin TRUST_EPOCH governance pages,
+        // then verify existing rows and synchronize the hot-path IncrementalGraphEngine.
+        let mut journal = Self {
             conn,
             registry,
             trust,
-            cache: std::sync::Mutex::new(VerifiedCache { rows, sequences }),
-        })
+            cache: std::sync::Mutex::new(VerifiedCache::new(BTreeSet::new())),
+        };
+        journal.replay_trust_epochs()?;
+        let sinks: BTreeSet<String> = journal
+            .trust
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.tier0)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut sequences = BTreeMap::new();
+        let rows = history_since(
+            &journal.conn,
+            &journal.trust,
+            0,
+            i64::MAX,
+            &mut sequences,
+            0,
+        )?;
+        {
+            let mut cache = journal
+                .cache
+                .lock()
+                .map_err(|_| anyhow::anyhow!("verified cache poisoned"))?;
+            *cache = VerifiedCache::new(sinks);
+            cache.rows = rows;
+            cache.sequences = sequences;
+            cache.sync_incremental();
+            // Run full-rebuild oracle verification on every restart!
+            if cache.incremental.verify_against_full_rebuild().is_err() {
+                cache.oracle_divergences = cache.oracle_divergences.saturating_add(1);
+            }
+        }
+        Ok(journal)
     }
 
     pub fn import(&mut self, envelope: SignedPage, now: i64) -> Result<i64> {
@@ -586,6 +707,7 @@ impl Journal {
                     .sequences
                     .entry(envelope.page.producer.clone())
                     .or_default() = envelope.page.sequence;
+                cache.sync_incremental();
             }
         }
         Ok(revision)

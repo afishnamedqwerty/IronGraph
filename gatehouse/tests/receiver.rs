@@ -1409,6 +1409,7 @@ fn layer1_spire_container_svid_and_device_tpm_dpop_encapsulation_verification() 
         device_uri: "urn:irongraph:device:550e8400-e29b-41d4-a716-446655440000".into(),
         hardware_backend: "TPM2.0".into(),
         hardware_sender_key: public(&tpm_key),
+        es256_public_key: None,
         hardware_key_non_exportable: true,
         mdm_compliant: true,
         cert_issued_at: now - 3600,
@@ -1489,6 +1490,75 @@ fn layer1_spire_container_svid_and_device_tpm_dpop_encapsulation_verification() 
         token_bytes,
         now,
         &mut ledger,
+    )
+    .is_err());
+
+    // 3. Real TPM 2.0 / Apple Secure Enclave ECDSA P-256 (`ES256`) + Multi-Replica CAS NonceLedger!
+    let p256_pkcs8 = generate_p256_pkcs8_for_test().unwrap();
+    let p256_pair = ring::signature::EcdsaKeyPair::from_pkcs8(
+        &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        &p256_pkcs8,
+        &ring::rand::SystemRandom::new(),
+    )
+    .unwrap();
+    let p256_pub = p256_pair.public_key().as_ref().to_vec();
+    let p256_jkt: Key = Sha256::digest(&p256_pub).into();
+
+    let es256_dpop = SignedDpopProof::sign_es256(
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        [88; 32],
+        now,
+        &p256_pair,
+    )
+    .unwrap();
+    assert_eq!(es256_dpop.alg, "ES256");
+
+    let es256_dev = DeviceTpmAttestation {
+        device_uri: "urn:irongraph:device:aa001122-3344-5566-7788-99aabbccdd00".into(),
+        hardware_backend: "APPLE_SECURE_ENCLAVE".into(),
+        hardware_sender_key: p256_jkt,
+        es256_public_key: Some(p256_pub),
+        hardware_key_non_exportable: true,
+        mdm_compliant: true,
+        cert_issued_at: now - 3600,
+        cert_expires_at: now + 86400,
+        ambient_secrets_detected: false,
+        dpop_proof: es256_dpop,
+    };
+    let shared_cas = SharedAtomicCasStore::default();
+    let mut replica_a_ledger = ExternalCasNonceLedger::new(shared_cas.clone());
+    let mut replica_b_ledger = ExternalCasNonceLedger::new(shared_cas);
+
+    let ok_es256 = verify_layer1_encapsulation(
+        &Layer1Attestation::DeviceTpmDpop(es256_dev.clone()),
+        "prod-acme",
+        "enterprise.internal",
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        now,
+        &mut replica_a_ledger,
+    )
+    .unwrap();
+    assert_eq!(ok_es256.derived_credential_class, "C3");
+    assert_eq!(ok_es256.authenticated_sender, p256_jkt);
+    assert_eq!(
+        ok_es256.transport_mode,
+        "DEVICE_MTLS_DPOP:APPLE_SECURE_ENCLAVE:ES256"
+    );
+
+    // Cross-replica replay of the exact ES256 DPoP `jti` on replica B is blocked atomically!
+    assert!(verify_layer1_encapsulation(
+        &Layer1Attestation::DeviceTpmDpop(es256_dev),
+        "prod-acme",
+        "enterprise.internal",
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        now,
+        &mut replica_b_ledger,
     )
     .is_err());
 }

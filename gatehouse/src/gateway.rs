@@ -7,7 +7,11 @@
 //! - M1 Egress Proxy with short-lived credential injection (agent never holds SaaS secrets)
 use crate::Key;
 use anyhow::{ensure, Result};
-use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use ring::rand::SystemRandom;
+use ring::signature::{
+    EcdsaKeyPair, Ed25519KeyPair, KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED,
+    ECDSA_P256_SHA256_FIXED_SIGNING, ED25519,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1481,9 +1485,69 @@ pub struct DpopProof {
     pub jkt: Key,
 }
 
+fn default_dpop_alg() -> String {
+    "EdDSA".to_string()
+}
+
+/// Hardware public key supporting both Ed25519 (`EdDSA`) and NIST P-256 (`ES256` — native to
+/// TPM 2.0 TCG PC Client Profile, Apple Secure Enclave, and Windows CNG).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HardwarePublicKey {
+    Ed25519(Key),
+    /// Uncompressed 65-byte SEC1 P-256 point (`0x04 || X(32) || Y(32)`).
+    Es256P256(Vec<u8>),
+}
+
+impl HardwarePublicKey {
+    pub fn alg_name(&self) -> &'static str {
+        match self {
+            Self::Ed25519(_) => "EdDSA",
+            Self::Es256P256(_) => "ES256",
+        }
+    }
+
+    pub fn raw_bytes(&self) -> &[u8] {
+        match self {
+            Self::Ed25519(k) => k,
+            Self::Es256P256(b) => b,
+        }
+    }
+
+    pub fn thumbprint_jkt(&self) -> Key {
+        Sha256::digest(self.raw_bytes()).into()
+    }
+
+    /// Canonical 32-byte sender identifier bound into Gatehouse `Authority` / `Task` (`sender`).
+    pub fn sender_id(&self) -> Key {
+        match self {
+            Self::Ed25519(k) => *k,
+            Self::Es256P256(_) => self.thumbprint_jkt(),
+        }
+    }
+
+    pub fn verify_signature(&self, msg: &[u8], sig: &[u8]) -> Result<()> {
+        match self {
+            Self::Ed25519(k) => UnparsedPublicKey::new(&ED25519, k)
+                .verify(msg, sig)
+                .map_err(|_| anyhow::anyhow!("invalid Ed25519 hardware DPoP signature")),
+            Self::Es256P256(b) => {
+                ensure!(
+                    b.len() == 65 && b[0] == 0x04,
+                    "invalid uncompressed SEC1 P-256 hardware public key"
+                );
+                UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, b)
+                    .verify(msg, sig)
+                    .map_err(|_| anyhow::anyhow!("invalid ES256 P-256 hardware DPoP signature"))
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SignedDpopProof {
     pub proof: DpopProof,
+    #[serde(default = "default_dpop_alg")]
+    pub alg: String,
     pub signature: Vec<u8>,
 }
 
@@ -1516,7 +1580,56 @@ impl SignedDpopProof {
         };
         let bytes = serde_json::to_vec(&("gatehouse.dpop.v1", &proof))?;
         let signature = hardware_key.sign(&bytes).as_ref().to_vec();
-        Ok(Self { proof, signature })
+        Ok(Self {
+            proof,
+            alg: "EdDSA".to_string(),
+            signature,
+        })
+    }
+
+    /// Sign an RFC 9449 DPoP proof using native TPM 2.0 / Apple Secure Enclave ECDSA P-256 (`ES256`).
+    pub fn sign_es256(
+        htm: &str,
+        htu: &str,
+        bound_token_bytes: &[u8],
+        jti: Key,
+        now: i64,
+        hardware_p256_key: &EcdsaKeyPair,
+    ) -> Result<Self> {
+        ensure!(
+            !htm.trim().is_empty()
+                && htu.starts_with("https://")
+                && !bound_token_bytes.is_empty()
+                && jti != [0; 32],
+            "invalid RFC 9449 ES256 DPoP proof parameters"
+        );
+        let pub_bytes = hardware_p256_key.public_key().as_ref();
+        ensure!(
+            pub_bytes.len() == 65 && pub_bytes[0] == 0x04,
+            "expected uncompressed SEC1 P-256 public key"
+        );
+        let proof = DpopProof {
+            spec: DPOP_SPEC.to_string(),
+            typ: DPOP_TYP.to_string(),
+            htm: htm.to_ascii_uppercase(),
+            htu: htu.to_string(),
+            iat: now,
+            jti,
+            ath: Sha256::digest(bound_token_bytes).into(),
+            jkt: Sha256::digest(pub_bytes).into(),
+        };
+        let bytes = serde_json::to_vec(&("gatehouse.dpop.v1", &proof))?;
+        let rng = SystemRandom::new();
+        let signature = hardware_p256_key
+            .sign(&rng, &bytes)
+            .map_err(|_| anyhow::anyhow!("ES256 DPoP signing failed"))?
+            .as_ref()
+            .to_vec();
+        Ok(Self {
+            proof,
+            alg: "ES256".to_string(),
+            signature,
+        })
     }
 
     pub fn verify(
@@ -1527,10 +1640,27 @@ impl SignedDpopProof {
         now: i64,
         hardware_pub_key: &Key,
     ) -> Result<()> {
+        self.verify_with_key(
+            expected_htm,
+            expected_htu,
+            bound_token_bytes,
+            now,
+            &HardwarePublicKey::Ed25519(*hardware_pub_key),
+        )
+    }
+
+    pub fn verify_with_key(
+        &self,
+        expected_htm: &str,
+        expected_htu: &str,
+        bound_token_bytes: &[u8],
+        now: i64,
+        hardware_pub_key: &HardwarePublicKey,
+    ) -> Result<()> {
         let p = &self.proof;
         ensure!(
-            p.spec == DPOP_SPEC && p.typ == DPOP_TYP,
-            "invalid DPoP spec or typ header"
+            p.spec == DPOP_SPEC && p.typ == DPOP_TYP && self.alg == hardware_pub_key.alg_name(),
+            "invalid DPoP spec, typ, or key algorithm mismatch"
         );
         ensure!(
             p.htm == expected_htm.to_ascii_uppercase() && p.htu == expected_htu,
@@ -1541,16 +1671,22 @@ impl SignedDpopProof {
             "DPoP proof expired or outside 60s freshness window"
         );
         let expected_ath: Key = Sha256::digest(bound_token_bytes).into();
-        let expected_jkt: Key = Sha256::digest(hardware_pub_key).into();
+        let expected_jkt: Key = hardware_pub_key.thumbprint_jkt();
         ensure!(
             p.ath == expected_ath && p.jkt == expected_jkt,
             "DPoP token hash (ath) or hardware key thumbprint (jkt) mismatch"
         );
         let bytes = serde_json::to_vec(&("gatehouse.dpop.v1", p))?;
-        UnparsedPublicKey::new(&ED25519, hardware_pub_key)
-            .verify(&bytes, &self.signature)
-            .map_err(|_| anyhow::anyhow!("invalid hardware DPoP signature"))
+        hardware_pub_key.verify_signature(&bytes, &self.signature)
     }
+}
+
+/// Generate a fresh P-256 `EcdsaKeyPair` PKCS#8 blob for testing & rehearsal harnesses.
+pub fn generate_p256_pkcs8_for_test() -> Result<Vec<u8>> {
+    let rng = SystemRandom::new();
+    let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+        .map_err(|_| anyhow::anyhow!("P-256 key generation failed"))?;
+    Ok(doc.as_ref().to_vec())
 }
 
 /// Track A: Kubernetes Container SPIRE SVID attestation extracted from mTLS peer cert & pod posture.
@@ -1575,7 +1711,11 @@ pub struct SpireSvidAttestation {
 pub struct DeviceTpmAttestation {
     pub device_uri: String,
     pub hardware_backend: String, // e.g. "TPM2.0", "APPLE_SECURE_ENCLAVE", "WINDOWS_TPM_CNG"
+    /// Ed25519 sender key (or SHA-256 thumbprint when `es256_public_key` is populated for TPM/SE P-256).
     pub hardware_sender_key: Key,
+    /// Optional uncompressed 65-byte SEC1 P-256 public key for native TPM 2.0 / Apple Secure Enclave (`ES256`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub es256_public_key: Option<Vec<u8>>,
     pub hardware_key_non_exportable: bool,
     pub mdm_compliant: bool,
     pub cert_issued_at: i64,
@@ -1584,6 +1724,7 @@ pub struct DeviceTpmAttestation {
     pub dpop_proof: SignedDpopProof,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Layer1Attestation {
     SpireContainerSvid(SpireSvidAttestation),
@@ -1685,12 +1826,23 @@ pub fn verify_layer1_encapsulation(
                 d.cert_issued_at <= now && now < d.cert_expires_at,
                 "L1_VIOLATION: device hardware certificate expired or not yet valid"
             );
-            d.dpop_proof.verify(
+            let hw_key = match &d.es256_public_key {
+                Some(p256) => {
+                    let key = HardwarePublicKey::Es256P256(p256.clone());
+                    ensure!(
+                        d.hardware_sender_key == key.sender_id(),
+                        "L1_VIOLATION: ES256 hardware_sender_key must equal P-256 key thumbprint"
+                    );
+                    key
+                }
+                None => HardwarePublicKey::Ed25519(d.hardware_sender_key),
+            };
+            d.dpop_proof.verify_with_key(
                 expected_htm,
                 expected_htu,
                 bound_token_bytes,
                 now,
-                &d.hardware_sender_key,
+                &hw_key,
             )?;
             nonce_ledger.try_consume(
                 expected_tenant,
@@ -1701,10 +1853,14 @@ pub fn verify_layer1_encapsulation(
             )?;
             Ok(VerifiedLayer1Identity {
                 canonical_identity: d.device_uri.clone(),
-                authenticated_sender: d.hardware_sender_key,
+                authenticated_sender: hw_key.sender_id(),
                 derived_credential_class: "C3".to_string(),
                 derived_mediation_class: "M3".to_string(),
-                transport_mode: format!("DEVICE_MTLS_DPOP:{}", d.hardware_backend),
+                transport_mode: format!(
+                    "DEVICE_MTLS_DPOP:{}:{}",
+                    d.hardware_backend,
+                    hw_key.alg_name()
+                ),
             })
         }
     }

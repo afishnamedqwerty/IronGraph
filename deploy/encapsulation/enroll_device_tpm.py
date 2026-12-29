@@ -68,8 +68,8 @@ def audit_environment() -> list[str]:
     return [k for k in FORBIDDEN_AMBIENT_ENV if os.environ.get(k, "").strip()]
 
 
-def inspect_device_cert(cert_path: Path, expected_device_uri: str) -> tuple[str, int, int]:
-    """Verify MDM client X.509 certificate SAN URI and return `(pubkey_sha256_hex, not_before, not_after)`."""
+def inspect_device_cert(cert_path: Path, expected_device_uri: str) -> tuple[str, str, int, int]:
+    """Verify MDM client X.509 certificate SAN URI and return `(alg, canonical_jkt_hex, not_before, not_after)`."""
     require(cert_path.is_file(), f"missing device certificate: {cert_path}")
     text = subprocess.check_output(
         ["openssl", "x509", "-in", str(cert_path), "-noout", "-text"],
@@ -79,17 +79,30 @@ def inspect_device_cert(cert_path: Path, expected_device_uri: str) -> tuple[str,
         f"URI:{expected_device_uri}" in text,
         f"device certificate SAN missing required URI:{expected_device_uri}",
     )
-    pub_der = subprocess.check_output(
+    pub_pem = subprocess.check_output(
         ["openssl", "x509", "-in", str(cert_path), "-noout", "-pubkey"],
         stderr=subprocess.PIPE,
     )
-    jkt = hashlib.sha256(pub_der).hexdigest()
+    pub_der = subprocess.check_output(
+        ["openssl", "pkey", "-pubin", "-outform", "DER"],
+        input=pub_pem,
+        stderr=subprocess.PIPE,
+    )
+    if len(pub_der) == 44 and "ED25519" in text.upper():
+        alg = "EdDSA"
+        raw_pub = pub_der[-32:]
+    elif len(pub_der) == 91 and pub_der[-65] == 0x04:
+        alg = "ES256"
+        raw_pub = pub_der[-65:]
+    else:
+        alg = "ES256" if "prime256v1" in text or "P-256" in text else "EdDSA"
+        raw_pub = pub_der
+    jkt = hashlib.sha256(raw_pub).hexdigest()
     dates = subprocess.check_output(
         ["openssl", "x509", "-in", str(cert_path), "-noout", "-startdate", "-enddate"],
         stderr=subprocess.PIPE,
     ).decode("utf-8")
     now = int(time.time())
-    # Check certificate is not expired using OpenSSL `-checkend 0`
     subprocess.run(
         ["openssl", "x509", "-in", str(cert_path), "-noout", "-checkend", "0"],
         check=True,
@@ -97,11 +110,13 @@ def inspect_device_cert(cert_path: Path, expected_device_uri: str) -> tuple[str,
         stderr=subprocess.PIPE,
     )
     require("notBefore=" in dates and "notAfter=" in dates, "invalid certificate validity window")
-    return jkt, now - 60, now + 86400
+    return alg, jkt, now - 60, now + 86400
 
 
-def create_rehearsal_cert_and_dpop_key(out_dir: Path, device_uri: str, upn: str) -> tuple[Path, Path, str]:
-    """Generate a local-only Ed25519 key + self-signed cert strictly for `--rehearsal` testing."""
+def create_rehearsal_cert_and_dpop_key(
+    out_dir: Path, device_uri: str, upn: str, alg: str = "ES256"
+) -> tuple[Path, Path, str]:
+    """Generate a local-only P-256 (ES256) or Ed25519 key + self-signed cert strictly for `--rehearsal`."""
     rehearsal_dir = out_dir / "rehearsal_ephemeral"
     rehearsal_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     key_path = rehearsal_dir / "device_dpop.pem"
@@ -114,12 +129,14 @@ def create_rehearsal_cert_and_dpop_key(out_dir: Path, device_uri: str, upn: str)
         f"extendedKeyUsage=clientAuth\n",
         encoding="utf-8",
     )
-    subprocess.run(
-        ["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(key_path)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
+    if alg == "ES256":
+        keygen_cmd = [
+            "openssl", "genpkey", "-algorithm", "EC",
+            "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(key_path),
+        ]
+    else:
+        keygen_cmd = ["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(key_path)]
+    subprocess.run(keygen_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     key_path.chmod(0o600)
     subprocess.run(
         [
@@ -135,17 +152,22 @@ def create_rehearsal_cert_and_dpop_key(out_dir: Path, device_uri: str, upn: str)
         ["openssl", "pkey", "-in", str(key_path), "-pubout", "-outform", "DER"],
         stderr=subprocess.PIPE,
     )
-    return cert_path, key_path, hashlib.sha256(pub_der[-32:]).hexdigest()
+    raw_pub = pub_der[-65:] if alg == "ES256" else pub_der[-32:]
+    return cert_path, key_path, hashlib.sha256(raw_pub).hexdigest()
 
 
-def self_test_dpop(key_path: Path, htu: str) -> dict:
-    """Sign and verify an RFC 9449 DPoP proof (`typ: dpop+jwt`) bound to a synthetic token hash."""
+def self_test_dpop(key_path: Path, htu: str, alg: str = "ES256") -> dict:
+    """Sign and verify an RFC 9449 DPoP proof (`typ: dpop+jwt`, `ES256` or `EdDSA`)."""
     pub_der = subprocess.check_output(
         ["openssl", "pkey", "-in", str(key_path), "-pubout", "-outform", "DER"],
         stderr=subprocess.PIPE,
     )
-    require(len(pub_der) == 44, "DPoP self-test requires an Ed25519 key")
-    raw_pub = pub_der[-32:]
+    if alg == "ES256":
+        require(len(pub_der) == 91 and pub_der[-65] == 0x04, "expected P-256 SPKI DER key")
+        raw_pub = pub_der[-65:]
+    else:
+        require(len(pub_der) == 44, "expected Ed25519 SPKI DER key")
+        raw_pub = pub_der[-32:]
     now = int(time.time())
     proof = {
         "spec": "rfc-9449-dpop",
@@ -168,18 +190,30 @@ def self_test_dpop(key_path: Path, htu: str) -> dict:
             check=True,
             stdout=subprocess.DEVNULL,
         )
-        subprocess.run(
-            ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key_path), "-in", str(msg), "-out", str(sig)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
-        subprocess.run(
-            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(pub), "-in", str(msg), "-sigfile", str(sig)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
+        if alg == "ES256":
+            subprocess.run(
+                ["openssl", "dgst", "-sha256", "-sign", str(key_path), "-out", str(sig), str(msg)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["openssl", "dgst", "-sha256", "-verify", str(pub), "-signature", str(sig), str(msg)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+        else:
+            subprocess.run(
+                ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key_path), "-in", str(msg), "-out", str(sig)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(pub), "-in", str(msg), "-sigfile", str(sig)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
         sig_b64 = base64.urlsafe_b64encode(sig.read_bytes()).rstrip(b"=").decode()
-    return {"verified": True, "jkt": proof["jkt"], "jti": proof["jti"], "sig_b64_len": len(sig_b64)}
+    return {"verified": True, "alg": alg, "jkt": proof["jkt"], "jti": proof["jti"], "sig_b64_len": len(sig_b64)}
 
 
 def enroll(args: argparse.Namespace) -> dict:
@@ -200,21 +234,22 @@ def enroll(args: argparse.Namespace) -> dict:
 
     dpop_test = None
     if args.rehearsal:
-        cert_path, key_path, jkt = create_rehearsal_cert_and_dpop_key(out_dir, device_uri, args.upn)
-        cert_jkt, valid_from, valid_until = inspect_device_cert(cert_path, device_uri)
+        cert_path, key_path, jkt = create_rehearsal_cert_and_dpop_key(out_dir, device_uri, args.upn, args.key_alg)
+        alg, cert_jkt, valid_from, valid_until = inspect_device_cert(cert_path, device_uri)
+        require(cert_jkt == jkt, "rehearsal cert thumbprint mismatch")
         dpop_handle = f"rehearsal-file:{key_path}"
         hw_non_exportable = False
-        backend_label = f"REHEARSAL_SOFTWARE_ONLY({backend})"
-        dpop_test = self_test_dpop(key_path, args.mcp_gateway)
+        backend_label = f"REHEARSAL_SOFTWARE_ONLY({backend}:{alg})"
+        dpop_test = self_test_dpop(key_path, args.mcp_gateway, alg)
     else:
         require(hw_present, f"hardware key backend '{backend}' not detected; use MDM/TPM host or --rehearsal for local tests")
         require(args.cert is not None and args.dpop_key_handle, "production mode requires --cert and --dpop-key-handle")
         cert_path = args.cert.resolve()
-        cert_jkt, valid_from, valid_until = inspect_device_cert(cert_path, device_uri)
+        alg, cert_jkt, valid_from, valid_until = inspect_device_cert(cert_path, device_uri)
         jkt = cert_jkt
         dpop_handle = args.dpop_key_handle
         hw_non_exportable = True
-        backend_label = backend
+        backend_label = f"{backend}:{alg}"
 
     now = int(time.time())
     encapsulation_cfg = {
@@ -303,6 +338,7 @@ def main() -> None:
     e.add_argument("--sts-url", required=True)
     e.add_argument("--cert", type=Path, default=None)
     e.add_argument("--dpop-key-handle", default="")
+    e.add_argument("--key-alg", choices=["ES256", "EdDSA"], default="ES256", help="Hardware key algorithm (TPM 2.0 / Apple SE default: ES256)")
     e.add_argument("--rehearsal", action="store_true", help="Generate ephemeral software cert/key for CI rehearsal only")
     e.add_argument("--out-dir", type=Path, required=True)
     args = p.parse_args()

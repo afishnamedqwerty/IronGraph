@@ -25,8 +25,8 @@ IronGraph v4 separates **identity provenance** from **authorization and secret c
 | Plane | What Lives Here | Cryptographic Proof Emitted | Holds Downstream SaaS/Cloud Secrets? |
 |---|---|---|---|
 | **Agent Container (K8s / MicroVM)** | **SPIRE CSI tmpfs SVID only** (`/run/spire/certs`, `/run/spire/sockets`) | Auto-rotated X.509-SVID (`≤ 15 m`) + JWT-SVID (`≤ 5 m`) (`C2`) | **No** (`automountServiceAccountToken: false`, IMDS blocked) |
-| **On-Device OS Host (Laptop / Workstation)** | **MDM Device Cert + TPM 2.0 / Secure Enclave Hardware Key only** | Client mTLS cert (`urn:irongraph:device:<uuid>`) + per-request `RFC 9449` DPoP (`C3`) | **No** (hardware key is non-exportable; zero static env keys) |
-| **Central IdP / STS & Envoy + Gatehouse v2 PEP** | Existing Enterprise IdP (`Okta`/`Entra`/`Ping`) + Central STS + Envoy MCP PEP + Gatehouse v2 + 8-Invariant Cedar + Linearizable Nonce Ledger | `Txn-Token draft-11`, `ID-JAG draft-06`, `RFC 7523`, `Signed<Usage>` | Only Path D M1 HSM Broker (for legacy non-federated APIs) |
+| **On-Device OS Host (Laptop / Workstation)** | **MDM Device Cert + TPM 2.0 / Secure Enclave Hardware Key only** | Client mTLS cert (`urn:irongraph:device:<uuid>`) + per-request `RFC 9449` DPoP (`ES256` P-256 default or `EdDSA`, `C3`) | **No** (hardware key is non-exportable; zero static env keys) |
+| **Central IdP / STS & Envoy + `ig-gatehouse-pep`** | Existing Enterprise IdP (`Okta`/`Entra`/`Ping`) + Central STS + Envoy MCP PEP + standalone `ig-gatehouse-pep` HTTP daemon + 8-Invariant Cedar + Distributed Linearizable CAS Nonce Ledger | `Txn-Token draft-11`, `ID-JAG draft-06`, `RFC 7523`, `Signed<Usage>` | Only Path D M1 HSM Egress Broker (`/m1/egress`, for legacy non-federated APIs) |
 | **IronGraph Control Plane (`irongraph-t0`)** | Signed SQLite Lineage Journal + Two-Stage Graph Engine + D1–D8 + Discovery by Contradiction + 7-State Migration Controller | Read-only `POST /v3/gatehouse/delta`, offline `Authority` attestations, `POST /v3/usage` reconciliation | **No** (zero signing or downstream keys in HTTP workers) |
 
 **Result**: Even if an attacker achieves `root` inside an agent pod or copies a token string off a developer laptop, there are **zero static secrets to exfiltrate**, **zero direct network paths to cloud/SaaS APIs**, and **zero ability to mint or replay sender-constrained credentials** from another host.
@@ -58,7 +58,7 @@ sequenceDiagram
 
 ### Enforced Container Federation Invariants
 
-Verified at render time by [render_k8s_spire.py](deploy/encapsulation/render_k8s_spire.py) and at runtime by `verify_layer1_encapsulation` in [gatehouse/src/gateway.rs](gatehouse/src/gateway.rs):
+Verified at render time by [render_k8s_spire.py](../deploy/encapsulation/render_k8s_spire.py) and at runtime by `verify_layer1_encapsulation` in [gatehouse/src/gateway.rs](../gatehouse/src/gateway.rs):
 
 1. **Strict SPIFFE Trust-Domain & Identity Binding**:
    - Every container receives a deterministic identity: `spiffe://<trust_domain>/ns/<namespace>/sa/<service_account>`.
@@ -100,27 +100,27 @@ sequenceDiagram
 
 ### Hardware Key Backends Supported
 
-| OS Platform | Hardware Security Module | MDM Provisioning Mechanism | Backend Tag |
-|---|---|---|---|
-| **Linux** (Workstations / VMs) | Discrete / Firmware **TPM 2.0** (`/dev/tpmrm0`, `tpm2-pkcs11` / `tpm2-tss`) | SCEP / ACME / Smallstep device attestation | `TPM2.0` |
-| **macOS** | **Apple Secure Enclave** (Keychain `kSecAttrTokenIDSecureEnclave`) | Jamf / Kandji ACME managed certificate payload | `APPLE_SECURE_ENCLAVE` |
-| **Windows** | **TPM 2.0** via Microsoft Platform Crypto Provider (CNG) | Microsoft Intune SCEP / Cloud PKI | `WINDOWS_TPM_CNG` |
+| OS Platform | Hardware Security Module | Hardware Signature Algorithm | MDM Provisioning Mechanism | Backend Tag |
+|---|---|---|---|---|
+| **Linux** (Workstations / VMs) | Discrete / Firmware **TPM 2.0** (`/dev/tpmrm0`, `tpm2-pkcs11` / `tpm2-tss`) | **`ES256` (ECDSA P-256)** native default (TCG PC Client Profile); `EdDSA` optional | SCEP / ACME / Smallstep device attestation | `TPM2.0` |
+| **macOS** | **Apple Secure Enclave** (Keychain `kSecAttrTokenIDSecureEnclave`) | **`ES256` (ECDSA P-256)** native hardware silicon | Jamf / Kandji ACME managed certificate payload | `APPLE_SECURE_ENCLAVE` |
+| **Windows** | **TPM 2.0** via Microsoft Platform Crypto Provider (CNG) | **`ES256` (ECDSA P-256)** native default | Microsoft Intune SCEP / Cloud PKI | `WINDOWS_TPM_CNG` |
 
 ### Enforced On-Device Federation Invariants
 
-Verified locally by [enroll_device_tpm.py](deploy/encapsulation/enroll_device_tpm.py) and cryptographically at Gatehouse by `SignedDpopProof::verify` + `verify_layer1_encapsulation` in [gatehouse/src/gateway.rs](gatehouse/src/gateway.rs):
+Verified locally by [enroll_device_tpm.py](../deploy/encapsulation/enroll_device_tpm.py) (`--key-alg ES256` default) and cryptographically at Gatehouse by `HardwarePublicKey` (`Es256P256` / `Ed25519`), `SignedDpopProof::sign_es256` / `verify_with_key`, `DeviceTpmAttestation::es256_public_key`, and `verify_layer1_encapsulation` in [gatehouse/src/gateway.rs](../gatehouse/src/gateway.rs):
 
-1. **Non-Exportable Hardware Key & MDM Compliance**:
-   - The device's private key is generated inside TPM 2.0 / Secure Enclave and cannot be exported from silicon (`hardware_key_non_exportable == true`).
+1. **Non-Exportable Hardware Key (`ES256` P-256 Default) & MDM Compliance**:
+   - The device's ECDSA P-256 (`ES256`) private key is generated natively inside TPM 2.0 / Apple Secure Enclave (supported across 100% of Fortune 500 endpoint silicon without requiring software Ed25519 wrappers) and cannot be exported (`hardware_key_non_exportable == true`).
    - The client X.509 certificate embeds `URI:urn:irongraph:device:<uuid>` and corporate UPN in its Subject Alternative Name (SAN), enforced by Envoy (`match_typed_subject_alt_names`) and Gatehouse.
    - Any device failing MDM compliance (`mdm_compliant == false`) or using an exportable software key fails closed immediately.
-2. **Per-Request `RFC 9449` DPoP Proof & Linearizable Anti-Replay**:
-   - Every token exchange and tool call carries a freshly signed `dpop+jwt` proof binding:
+2. **Per-Request `RFC 9449` DPoP Proof & Distributed Linearizable CAS Anti-Replay**:
+   - Every token exchange and tool call carries a freshly signed `dpop+jwt` proof (`ES256` or `EdDSA`) binding:
      - `htm` (HTTP method) & `htu` (exact HTTPS endpoint URI)
      - `ath` (SHA-256 of the presented access/transaction token)
-     - `jkt` (SHA-256 thumbprint of the hardware public key)
+     - `jkt` (SHA-256 thumbprint of the hardware public key — compressed SEC1 P-256 or Ed25519)
      - `iat` (`|now - iat| <= 60 s`) & single-use `jti`
-   - Gatehouse consumes `jti` atomically in the linearizable `NonceLedger` (`try_consume(tenant, "dpop", jti, ...)`). Replaying the proof or stealing the token onto a second machine without the TPM chip fails instantaneously.
+   - Gatehouse consumes `jti` atomically through a linearizable CAS `NonceLedger` ([gatehouse/src/lib.rs](../gatehouse/src/lib.rs): `LinearizableCasStore`, `ExternalCasNonceLedger<S>`, and `SharedAtomicCasStore` supporting multi-replica etcd/Redis/FoundationDB `put_if_absent` backends). Replaying a proof across any PEP replica or stealing the token onto a second machine without the TPM chip fails closed instantaneously.
 3. **Zero-Trust Egress Routing**:
    - Corporate ZTNA (Tailscale / Cloudflare Access / Zscaler / WireGuard) routes `/mcp/v1/tools/*` and SaaS broker traffic exclusively through the Central Envoy MCP PEP; target internal MCP servers reject direct laptop IPs.
 4. **Derived Identity Graph Posture**:
@@ -181,16 +181,22 @@ flowchart LR
      - **Step 1 (IdP `RFC 8693`)**: IdP verifies human FIDO2 MFA + MDM/SPIRE workload identity + Conditional Access and issues a signed `ID-JAG` (`typ: "oauth-id-jag+jwt"`, `draft-06`, TTL `<= 300 s`, human-rooted acyclic `act` chain) via `SignedIdJagAssertion::issue_at_idp`.
      - **Step 2 (Resource AS `RFC 7523`)**: Target Resource AS (or Gatehouse SaaS proxy) calls `exchange_id_jag_rfc7523` (`urn:ietf:params:oauth:grant-type:jwt-bearer`), verifies the IdP signature, audience, MFA/CA assertions, and decision-time Graph-Delta (`creates_new_tier0_pair == false`), and issues a single-audience short-lived access token.
 
-3. **Path C — MCP `2026-07-28` Resource Servers (`RFC 8707` + Pinned COAZ-MCP + `AuthZEN 1.0` → 8-Invariant Cedar)**:
-   - Envoy intercepts `/mcp/v1/tools/*` and sends the peer SVID/TPM certificate + canonical request bytes (`<= 64 KiB`) to Gatehouse via fail-closed `ext_authz`.
+3. **Path C — MCP `2026-07-28` Resource Servers (`RFC 8707` + Pinned COAZ-MCP + `AuthZEN 1.0` → 8-Invariant Cedar via `ig-gatehouse-pep`)**:
+   - Envoy ([deploy/envoy/mcp-pep.yaml](../deploy/envoy/mcp-pep.yaml)) intercepts `/mcp/v1/tools/*` and forwards the peer SVID/TPM certificate + canonical request bytes (`<= 64 KiB`) via fail-closed HTTP `ext_authz` to the standalone executable **`ig-gatehouse-pep`** network daemon ([crates/irongraph-server/src/bin/ig_gatehouse_pep.rs](../crates/irongraph-server/src/bin/ig_gatehouse_pep.rs), [crates/irongraph-server/src/pep.rs](../crates/irongraph-server/src/pep.rs), built by [build.sh](../deploy/production/build.sh)).
+   - `ig-gatehouse-pep` serves six live HTTP endpoints:
+     - `POST /ext_authz` & `POST /authzen/v1/evaluation`: Executes full L1 (`verify_layer1_encapsulation`), L2 (`SignedProvenance` + hardened declassifiers), L3 (pinned COAZ-MCP `_meta` + deterministic effect parser + `POST /v3/gatehouse/delta` live graph check), and official `cedar-policy` `FrontierEnsemblePdp` (8 invariants + `DepthSimplexSessionRatchet`) with uniform opaque `GATEHOUSE_POLICY_DENIED` on failure.
+     - `POST /oauth2/id-jag/exchange`: Performs Path B `ID-JAG draft-06` → `RFC 7523` single-audience SaaS exchange gated by live Graph-Delta.
+     - `POST /m1/egress`: Executes Path D Central M1 HSM Egress Broker secret injection and emits signed `Signed<Usage>` receipts to `POST /v3/usage`.
+     - `POST /ssf/caep/revoke`: Receives dual-admin signed OpenID SSF/CAEP 1.0 Instance/Class/Fleet kill events across PEP replicas in `< 5 s`.
+     - `GET /health`: Readiness probe exposing loaded policy digest, active revocations, and nonce-ledger health.
    - Gatehouse validates:
-     - **L1**: `verify_layer1_encapsulation` (SPIRE SVID or TPM+DPoP + nonce ledger)
+     - **L1**: `verify_layer1_encapsulation` (SPIRE SVID or `ES256`/`EdDSA` TPM+DPoP + distributed CAS `NonceLedger`)
      - **L2**: `SignedProvenance` over canonical arg SHA-256 (missing/tampered defaults to ALL params `TAINTED`) + hardened deterministic declassifiers (`StrictUuid`, `ClosedEnum`, `AllowlistedDomain`)
      - **L3**: Pinned tool manifest + pinned COAZ-MCP `_meta` CEL digest + hard ban on `subject.id` overrides + gateway-side deterministic effect parser (`run_bash`/`graphql_mutate`/`shell` fail closed; `aws.iam.*`/`k8s.rbac.*` unconditionally run Graph-Delta)
      - **Frontier Hardening**: Official `cedar-policy` `FrontierEnsemblePdp` enforcing **all 8 invariants** (Retry-Until-Pass, Compaction Forcing, Model 7 `DepthSimplex`, Hard Monitoring Isolation, Bounded Acyclic Human-Rooted Lineage, Explicit Per-Tool `McpCapabilityGrant`, Strict Capability Monotonicity, and Tier-0 FIDO2 Quorum `>= 2`) + `DepthSimplexSessionRatchet` (one-way monotonic risk lock) + uniform opaque agent denial (`GATEHOUSE_POLICY_DENIED`).
 
-4. **Path D — Legacy / Non-Federated External APIs (Central M1 HSM Egress Broker)**:
-   - For SaaS APIs that still only accept static API keys, the agent sends the request with **zero** credentials (`agent_sent_static_secret == false`). After Gatehouse returns `Permit`, `execute_m1_egress_broker` injects an ephemeral/wrapped upstream credential outside the agent network using an independent broker HSM key and emits a signed `Signed<Usage>` receipt to `POST /v3/usage`.
+4. **Path D — Legacy / Non-Federated External APIs (`ig-gatehouse-pep` `/m1/egress` Central M1 HSM Egress Broker)**:
+   - For SaaS APIs that still only accept static API keys, the agent sends the request with **zero** credentials (`agent_sent_static_secret == false`). After Gatehouse returns `Permit`, `ig-gatehouse-pep` (`POST /m1/egress` → `execute_m1_egress_broker`) injects an ephemeral/wrapped upstream credential outside the agent network using an independent broker HSM key and emits a signed `Signed<Usage>` receipt to `POST /v3/usage`.
 
 ---
 
@@ -242,7 +248,7 @@ flowchart TB
 
 ## 6. Refactored Enterprise Onboarding Toolkit (`deploy/encapsulation/`)
 
-All 3-layer LPE agent onboarding flows are consolidated behind one unified CLI: [deploy/encapsulation/onboard_agent.sh](deploy/encapsulation/onboard_agent.sh).
+All 3-layer LPE agent onboarding flows are consolidated behind one unified CLI: [deploy/encapsulation/onboard_agent.sh](../deploy/encapsulation/onboard_agent.sh).
 
 ### 6.1 Audit Any Container or Developer Shell for Ambient Secrets
 
@@ -272,7 +278,7 @@ Generates and validates:
 
 ### 6.3 Onboard an On-Device OS Instance (MDM + TPM 2.0 / Secure Enclave + `RFC 9449` DPoP → `C3` / `M3`)
 
-**Production (MDM-provisioned hardware certificate + TPM/Secure-Enclave PKCS#11/Keychain handle)**:
+**Production (MDM-provisioned hardware certificate + TPM/Secure-Enclave PKCS#11/Keychain handle, `--key-alg ES256` default)**:
 
 ```bash
 bash deploy/encapsulation/onboard_agent.sh device-tpm \
@@ -280,6 +286,7 @@ bash deploy/encapsulation/onboard_agent.sh device-tpm \
   --device-id 550e8400-e29b-41d4-a716-446655440000 \
   --upn alice@enterprise.internal \
   --agent-class local-coding-agent \
+  --key-alg ES256 \
   --mcp-gateway https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/ \
   --idp-issuer https://idp.enterprise.internal \
   --sts-url https://sts.enterprise.internal:8443/oauth2/token \
@@ -288,13 +295,14 @@ bash deploy/encapsulation/onboard_agent.sh device-tpm \
   --out-dir ~/.config/irongraph-agent
 ```
 
-**Local CI / Pre-Production Rehearsal** (generates an ephemeral test certificate + runs `RFC 9449` DPoP sign/verify self-test; explicitly stamped `rehearsal_only: true` and `hardware_key_non_exportable: false`):
+**Local CI / Pre-Production Rehearsal** (generates an ephemeral P-256 `ES256` test certificate + runs `RFC 9449` DPoP sign/verify self-test; explicitly stamped `rehearsal_only: true` and `hardware_key_non_exportable: false`):
 
 ```bash
 bash deploy/encapsulation/onboard_agent.sh device-tpm \
   --tenant prod-acme \
   --device-id 550e8400-e29b-41d4-a716-446655440000 \
   --upn alice@enterprise.internal \
+  --key-alg ES256 \
   --mcp-gateway https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/ \
   --idp-issuer https://idp.enterprise.internal \
   --sts-url https://sts.enterprise.internal:8443/oauth2/token \
@@ -302,7 +310,7 @@ bash deploy/encapsulation/onboard_agent.sh device-tpm \
   --out-dir /tmp/onboard-device-rehearsal
 ```
 
-Ingest the resulting `device-posture-export.json` into the live IronGraph Identity Graph using the `device_posture` adapter in [deploy/production/providers.py](deploy/production/providers.py):
+Ingest the resulting `device-posture-export.json` into the live IronGraph Identity Graph using the `device_posture` adapter in [deploy/production/providers.py](../deploy/production/providers.py):
 
 ```bash
 python3 deploy/production/providers.py collect ~/.config/irongraph/device-posture-collector.json
@@ -314,11 +322,12 @@ python3 deploy/production/providers.py collect ~/.config/irongraph/device-postur
 
 | Component | File | What It Enforces |
 |---|---|---|
-| **Layer 1 SPIRE SVID & TPM DPoP Verifier** | [gatehouse/src/gateway.rs](gatehouse/src/gateway.rs) | `SignedDpopProof`, `SpireSvidAttestation`, `DeviceTpmAttestation`, `verify_layer1_encapsulation` (TTL, zero ambient secrets, IMDS lock, hardware non-exportability, DPoP `ath`/`jkt` + linearizable `jti` replay protection) |
-| **Layer 2 & Layer 3 Gateway + 4 Token Paths** | [gatehouse/src/gateway.rs](gatehouse/src/gateway.rs), [gatehouse/src/lib.rs](gatehouse/src/lib.rs) | `SignedProvenance`, hardened `DeclassifierRule`, 4-way monotonic acyclic human-rooted `SignedTxnToken`, two-step `ID-JAG`/`RFC 7523`, pinned COAZ-MCP, `execute_m1_egress_broker`, `DepthSimplexSessionRatchet`, CAEP 1.0 fan-out |
-| **All 8 Official Frontier Cedar Invariants** | [gatehouse_ensemble_v4.cedar](contracts/policies/gatehouse_ensemble_v4.cedar), [irongraph-cedar/src/hybrid.rs](crates/irongraph-cedar/src/hybrid.rs) | Strict `cedar-policy` validation of all 4 METR runtime invariants + 4 structural encapsulation invariants (zero dead schema fields) |
-| **Graph Attestation (`C2`/`C3` + `M3`) & Live Delta** | [authority.rs](crates/irongraph-server/src/hybrid/authority.rs), [service.rs](crates/irongraph-server/src/hybrid/service.rs) | `Journal::attest`, `POST /v3/gatehouse/delta`, `POST /v3/usage`, `GET /v3/dark-identities`, `GET /v3/maturity`, `GET /v3/metrics` |
-| **3-Layer Agent Onboarding CLI & Renderers** | [onboard_agent.sh](deploy/encapsulation/onboard_agent.sh), [render_k8s_spire.py](deploy/encapsulation/render_k8s_spire.py), [enroll_device_tpm.py](deploy/encapsulation/enroll_device_tpm.py) | Unified `k8s-spire`, `device-tpm`, and `audit-env` workflows + automatic Identity Graph registration exports |
-| **Device Posture & Agent Collectors** | [providers.py](deploy/production/providers.py) | `device_posture`, `agent_export`, `aws_iam`, ZK KMS `fingerprint`, `federation`, and 7-day `dry-run` |
-| **Envoy PEP & K8s Blueprints** | [mcp-pep.yaml](deploy/envoy/mcp-pep.yaml), [agent-m3-encapsulation.yaml](deploy/k8s/agent-m3-encapsulation.yaml), [irongraph-t0-isolation.yaml](deploy/k8s/irongraph-t0-isolation.yaml) | SPIFFE/Device mTLS SAN pinning, fail-closed `ext_authz`, zero-IMDS `NetworkPolicy`, and `irongraph-t0` compartment isolation |
-| **Full Enterprise Deployment Guide** | [deploy_guide.md](deploy_guide.md) | End-to-end control plane bootstrap (`onboard.sh`), OCSF v1.10.0, detectors D1–D8, SGLang, SOAR, and APM L3–L5 qualification |
+| **Layer 1 SPIRE SVID & `ES256`/`EdDSA` TPM DPoP Verifier** | [gatehouse/src/gateway.rs](../gatehouse/src/gateway.rs) | `HardwarePublicKey` (`Es256P256` / `Ed25519`), `SignedDpopProof::sign_es256`, `SpireSvidAttestation`, `DeviceTpmAttestation`, `verify_layer1_encapsulation` (TTL, zero ambient secrets, IMDS lock, hardware non-exportability, DPoP `ath`/`jkt`) |
+| **Layer 2, Layer 3 & Distributed Linearizable CAS Nonce Ledger** | [gatehouse/src/gateway.rs](../gatehouse/src/gateway.rs), [gatehouse/src/lib.rs](../gatehouse/src/lib.rs) | `LinearizableCasStore` / `ExternalCasNonceLedger<S>` / `SharedAtomicCasStore`, `SignedProvenance`, hardened `DeclassifierRule`, 4-way monotonic acyclic human-rooted `SignedTxnToken`, two-step `ID-JAG`/`RFC 7523`, pinned COAZ-MCP, `execute_m1_egress_broker`, `DepthSimplexSessionRatchet`, CAEP 1.0 fan-out |
+| **Standalone `ig-gatehouse-pep` Inline PEP & M1 Egress Daemon** | [ig_gatehouse_pep.rs](../crates/irongraph-server/src/bin/ig_gatehouse_pep.rs), [pep.rs](../crates/irongraph-server/src/pep.rs) | Executable HTTP daemon wired to Envoy `ext_authz` serving `/ext_authz`, `/authzen/v1/evaluation`, `/oauth2/id-jag/exchange`, `/m1/egress`, `/ssf/caep/revoke`, `/health` |
+| **All 8 Official Frontier Cedar Invariants** | [gatehouse_ensemble_v4.cedar](../contracts/policies/gatehouse_ensemble_v4.cedar), [irongraph-cedar/src/hybrid.rs](../crates/irongraph-cedar/src/hybrid.rs) | Strict `cedar-policy` validation of all 4 METR runtime invariants + 4 structural encapsulation invariants (zero dead schema fields) |
+| **Graph Attestation (`C2`/`C3` + `M3`) & Live Delta** | [authority.rs](../crates/irongraph-server/src/hybrid/authority.rs), [service.rs](../crates/irongraph-server/src/hybrid/service.rs) | `Journal::attest`, `POST /v3/gatehouse/delta`, `POST /v3/usage`, `GET /v3/dark-identities`, `GET /v3/maturity`, `GET /v3/metrics` |
+| **3-Layer Agent Onboarding CLI & Renderers** | [onboard_agent.sh](../deploy/encapsulation/onboard_agent.sh), [render_k8s_spire.py](../deploy/encapsulation/render_k8s_spire.py), [enroll_device_tpm.py](../deploy/encapsulation/enroll_device_tpm.py) | Unified `k8s-spire`, `device-tpm` (`ES256` default), and `audit-env` workflows + automatic Identity Graph registration exports |
+| **Device Posture & Multi-Domain Collectors** | [providers.py](../deploy/production/providers.py) | 7 shipped adapters (`aws_iam`, `aws_org_iam`, `idp_oauth`, `github_cicd`, `vault_audit`, `agent_export`, `device_posture`), ZK KMS `fingerprint`, `federation`, and 7-day `dry-run` |
+| **Envoy PEP & K8s Blueprints** | [mcp-pep.yaml](../deploy/envoy/mcp-pep.yaml), [agent-m3-encapsulation.yaml](../deploy/k8s/agent-m3-encapsulation.yaml), [irongraph-t0-isolation.yaml](../deploy/k8s/irongraph-t0-isolation.yaml) | SPIFFE/Device mTLS SAN pinning, fail-closed HTTP `ext_authz` to `ig-gatehouse-pep`, zero-IMDS `NetworkPolicy`, and `irongraph-t0` compartment isolation |
+| **Companion Enterprise Guides** | [identity_graph.md](identity_graph.md), [brownfield.md](brownfield.md), [graph_IR_OODA_reasoning.md](graph_IR_OODA_reasoning.md), [deploy_guide.md](deploy_guide.md) | Two-stage graph engine, brownfield discovery, WORLDSIM OODA reasoning, and end-to-end production bootstrap |

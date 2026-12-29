@@ -69,6 +69,81 @@ impl NonceLedger for LinearizableMemoryNonceLedger {
     }
 }
 
+/// Linearizable external compare-and-set (CAS) store abstraction for multi-replica HA Gatehouse PEP
+/// clusters backed by PostgreSQL `SERIALIZABLE`, CockroachDB, etcd/Raft, or DynamoDB conditional writes.
+pub trait LinearizableCasStore: Send + Sync {
+    /// Atomically insert `(key -> expires)` ONLY if `key` is absent or expired (`<= cutoff`).
+    /// Returns `Ok(true)` if inserted (nonce claimed), `Ok(false)` if already live (replay!).
+    fn put_if_absent(&self, key: &str, expires: i64, cutoff: i64) -> Result<bool>;
+    fn delete_expired(&self, cutoff: i64) -> Result<usize>;
+}
+
+/// Thread-safe linearizable CAS store shared across concurrent Gatehouse PEP replicas.
+#[derive(Default, Debug, Clone)]
+pub struct SharedAtomicCasStore {
+    inner: std::sync::Arc<std::sync::Mutex<BTreeMap<String, i64>>>,
+}
+
+impl LinearizableCasStore for SharedAtomicCasStore {
+    fn put_if_absent(&self, key: &str, expires: i64, cutoff: i64) -> Result<bool> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("distributed CAS store lock poisoned"))?;
+        map.retain(|_, exp| *exp > cutoff);
+        if map.contains_key(key) {
+            return Ok(false);
+        }
+        map.insert(key.to_string(), expires);
+        Ok(true)
+    }
+
+    fn delete_expired(&self, cutoff: i64) -> Result<usize> {
+        let mut map = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("distributed CAS store lock poisoned"))?;
+        let before = map.len();
+        map.retain(|_, exp| *exp > cutoff);
+        Ok(before.saturating_sub(map.len()))
+    }
+}
+
+/// Distributed `NonceLedger` backed by any `LinearizableCasStore` (PostgreSQL/etcd/DynamoDB/SharedAtomic).
+pub struct ExternalCasNonceLedger<S: LinearizableCasStore> {
+    store: S,
+}
+
+impl<S: LinearizableCasStore> ExternalCasNonceLedger<S> {
+    pub fn new(store: S) -> Self {
+        Self { store }
+    }
+}
+
+impl<S: LinearizableCasStore> NonceLedger for ExternalCasNonceLedger<S> {
+    fn try_consume(
+        &mut self,
+        tenant: &str,
+        audience: &str,
+        nonce: Key,
+        expires: i64,
+        now: i64,
+    ) -> Result<()> {
+        let cutoff = now.saturating_sub(300);
+        let nonce_hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let key = format!("ig:nonce:{tenant}:{audience}:{nonce_hex}");
+        ensure!(
+            self.store.put_if_absent(&key, expires, cutoff)?,
+            "replay detected in linearizable CAS nonce ledger"
+        );
+        Ok(())
+    }
+
+    fn prune_expired(&mut self, now: i64) -> Result<usize> {
+        self.store.delete_expired(now.saturating_sub(300))
+    }
+}
+
 /// Fix 3: Human approval grant decoupled from 60 s task execution (valid up to 15 min = 900 s),
 /// bound to exact `args_digest`, `target`, `tool`, `subject`, `tenant`, and `audience`.
 #[derive(Clone, Serialize, Deserialize)]

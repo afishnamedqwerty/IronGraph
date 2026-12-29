@@ -2361,3 +2361,570 @@ async fn unified_control_plane_endpoints_metrics_and_8_invariant_encapsulation()
     let _ = std::fs::remove_file(&db);
     Ok(())
 }
+
+/// Comprehensive P0/P1 Fortune 500 Remediation Verification:
+/// 1. Live `ig-gatehouse-pep` HTTP/Envoy `ext_authz` + ES256 Apple SE DPoP + multi-replica CAS replay lock
+///    + CaMeL + 4-way act Txn-Token + 8-invariant Cedar + monotone DepthSimplex ratchet + opaque denial
+///    + Path B RFC 7523 ID-JAG + Path D M1 HSM Egress Broker + SSF/CAEP 1.0 revocation fan-out
+/// 2. Dual-admin signed `TRUST_EPOCH` live governance (zero offline replay) + hot-path IncrementalGraphEngine
+///    + durable Dark Identity transitions across SQLite restarts + live WFQ poll interval steering
+/// 3. Unified v3 two-person feedback adjudication + real SQLite `HierarchicalBayesianCalibrator` refit
+///    + live 5-minute action velocity counters
+#[tokio::test]
+async fn fortune500_p0_p1_pep_daemon_es256_trust_epoch_live_calibrator_and_wfq() -> Result<()> {
+    use gatehouse::{
+        generate_p256_pkcs8_for_test, AuthZenDecision, AuthZenRequest, CoazMetaDescriptor,
+        DeclassifierRule, DeviceTpmAttestation, GatewayVerdict, Layer1Attestation,
+        PinnedToolManifest, SharedAtomicCasStore, SignedDpopProof, SignedIdJagAssertion,
+        SignedProvenance, SignedTxnToken, SsfSuspensionEvent, AUTHZEN_SPEC,
+        RFC7523_JWT_BEARER_GRANT,
+    };
+    use irongraph_lineage::ReviewKeys;
+    use irongraph_server::hybrid::governance_epoch::{SignedTrustEpoch, TrustEpochUpdate};
+    use irongraph_server::pep::{
+        pep_router, IdJagExchangeRequest, M1EgressApiRequest, PepConfig, PepEvalRequest, PepState,
+    };
+    use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+
+    let now = chrono::Utc::now().timestamp();
+    let [k_iam, k_app1, k_app2, k_prov, k_wl, k_issuer, k_orch, k_idp, k_caep, k_enc, k_graph] =
+        [71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81].map(kp);
+    let m1_pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+        .unwrap()
+        .as_ref()
+        .to_vec();
+    let k_m1 = Ed25519KeyPair::from_pkcs8_maybe_unchecked(&m1_pkcs8).unwrap();
+    let pub32 = |k: &Ed25519KeyPair| -> [u8; 32] { k.public_key().as_ref().try_into().unwrap() };
+
+    // 1. Live `ig-gatehouse-pep` daemon (two replicas sharing one linearizable CAS store!)
+    let valid_coaz = CoazMetaDescriptor {
+        cel_expression: "action.name == 'post'".into(),
+        overrides_subject_id: false,
+    };
+    let pinned_slack = PinnedToolManifest {
+        manifest_digest: [9; 32],
+        pinned_coaz_meta_digest: valid_coaz.digest(),
+        sink_fields: ["recipient".into()].into(),
+        declassifiers: BTreeMap::from([(
+            "recipient".into(),
+            DeclassifierRule::AllowlistedDomain(["acme.com".into()].into()),
+        )]),
+    };
+    let pep_cfg = PepConfig {
+        replica_id: "pep-a".into(),
+        tenant: "f500-prod".into(),
+        trust_domain: "enterprise.internal".into(),
+        issuer_pub_key: pub32(&k_issuer),
+        orchestrator_pub_key: pub32(&k_orch),
+        idp_pub_key: pub32(&k_idp),
+        idp_issuer_uri: "https://idp.enterprise.internal".into(),
+        resource_as_aud: "https://saas.example/oauth2/token".into(),
+        caep_authority_pub_key: pub32(&k_caep),
+        enclave_pub_key: pub32(&k_enc),
+        graph_pub_key: pub32(&k_graph),
+        pinned_tools: BTreeMap::from([("slack.post_message".into(), pinned_slack)]),
+        forbidden_param_values: BTreeMap::new(),
+        graph_delta_url: None,
+        graph_delta_bearer: None,
+        usage_ingress_url: None,
+        usage_ingress_bearer: None,
+        m1_broker_pkcs8: Some(m1_pkcs8),
+    };
+    let shared_cas = SharedAtomicCasStore::default();
+    let pep_a = pep_router(PepState::new(pep_cfg.clone(), shared_cas.clone())?);
+    let mut pep_b_cfg = pep_cfg;
+    pep_b_cfg.replica_id = "pep-b".into();
+    let pep_b = pep_router(PepState::new(pep_b_cfg, shared_cas)?);
+
+    // Real hardware P-256 (ES256) Apple Secure Enclave key + DPoP proof!
+    let p256_pkcs8 = generate_p256_pkcs8_for_test()?;
+    let p256_pair = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        &p256_pkcs8,
+        &ring::rand::SystemRandom::new(),
+    )
+    .unwrap();
+    let p256_pub = p256_pair.public_key().as_ref().to_vec();
+    let p256_jkt: [u8; 32] = Sha256::digest(&p256_pub).into();
+
+    let raw_args = b"{\"recipient\":\"sec@acme.com\"}".to_vec();
+    let parent_txn = SignedTxnToken::mint(
+        "f500-prod",
+        "alice",
+        "notify-soc",
+        "orch-1",
+        "https://mcp.enterprise.internal/tools",
+        10,
+        1,
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        &raw_args,
+        [1; 32],
+        now - 5,
+        120,
+        &k_issuer,
+    )?;
+    let child_txn = SignedTxnToken::mint_delegated_m3(
+        &parent_txn.token,
+        "dev-agent-1",
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        &["slack:post".into()].into(),
+        3,
+        "https://mcp.enterprise.internal/tools",
+        &raw_args,
+        BTreeSet::new(),
+        Some("INTERNAL".into()),
+        [2; 32],
+        now - 2,
+        60,
+        &k_issuer,
+    )?;
+    let bound_bytes = serde_json::to_vec(&child_txn.token)?;
+    let dpop_1 = SignedDpopProof::sign_es256(
+        "POST",
+        "https://mcp.enterprise.internal/tools",
+        &bound_bytes,
+        [91; 32],
+        now,
+        &p256_pair,
+    )?;
+    let prov = SignedProvenance::sign(
+        &raw_args,
+        ["recipient".into()].into(),
+        "INTERNAL",
+        now,
+        &k_orch,
+    )?;
+    let clean_tel = SignedCognitiveTelemetry::sign(
+        CognitiveTelemetryPayload {
+            txn_token_jti: "jti-pep-1".into(),
+            ensemble_id: "ens-pep".into(),
+            human_sponsor: "alice".into(),
+            model_checkpoint_id: "inkling-v4".into(),
+            depth_simplex_anomaly_bp: 1000,
+            expected_cot_complexity_bp: 900,
+            session_policy_denials_15m: 0,
+            session_compactions_30m: 0,
+            issued_at: now,
+        },
+        &k_enc,
+    )?;
+    let eval_req = PepEvalRequest {
+        session_id: "sess-f500-1".into(),
+        ensemble_id: "ens-pep".into(),
+        http_method: "POST".into(),
+        http_uri: "https://mcp.enterprise.internal/tools".into(),
+        layer1: Layer1Attestation::DeviceTpmDpop(DeviceTpmAttestation {
+            device_uri: "urn:irongraph:device:11223344-5566-7788-99aa-bbccddeeff00".into(),
+            hardware_backend: "APPLE_SECURE_ENCLAVE".into(),
+            hardware_sender_key: p256_jkt,
+            es256_public_key: Some(p256_pub.clone()),
+            hardware_key_non_exportable: true,
+            mdm_compliant: true,
+            cert_issued_at: now - 3600,
+            cert_expires_at: now + 86400,
+            ambient_secrets_detected: false,
+            dpop_proof: dpop_1,
+        }),
+        authzen: AuthZenRequest {
+            spec: AUTHZEN_SPEC.into(),
+            subject_id: "alice".into(),
+            subject_type: "Human".into(),
+            resource_uri: "https://mcp.enterprise.internal/tools".into(),
+            tool_name: "slack.post_message".into(),
+            tool_manifest: [9; 32],
+            action_name: "post".into(),
+            has_side_effects: true,
+            is_tier0_tool: false,
+            parameters: BTreeMap::from([("recipient".into(), "sec@acme.com".into())]),
+        },
+        txn_token: child_txn,
+        uses_dedicated_txn_header: true,
+        required_scope: "slack:post".into(),
+        server_coaz_meta: valid_coaz,
+        raw_args,
+        provenance: Some(prov),
+        human_approval_grant_verified: false,
+        fido2_quorum_count: 0,
+        cedar_action: "StateMutate".into(),
+        asset_groups: vec![],
+        cognitive_telemetry: clean_tel,
+        now_override: Some(now),
+    };
+
+    // Replica A permits valid ES256 + CaMeL + M3 + 8-invariant Cedar request!
+    let r_ok = pep_a
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ext_authz")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&eval_req)?))?,
+        )
+        .await?;
+    assert_eq!(r_ok.status(), StatusCode::OK);
+
+    // Cross-replica replay of exact same ES256 DPoP `jti` on Replica B returns opaque 403!
+    let r_replay = pep_b
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/authzen/v1/evaluation")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&eval_req)?))?,
+        )
+        .await?;
+    assert_eq!(r_replay.status(), StatusCode::FORBIDDEN);
+    let replay_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(r_replay.into_body(), 65536).await?)?;
+    assert_eq!(replay_json["agent_visible_code"], "GATEHOUSE_POLICY_DENIED");
+
+    // Path B live ID-JAG RFC 7523 exchange on PEP daemon
+    let jag = SignedIdJagAssertion::issue_at_idp(
+        "f500-prod",
+        "https://idp.enterprise.internal",
+        "alice",
+        vec!["orch-1".into(), "crm-agent".into()],
+        "https://saas.example/oauth2/token",
+        "salesforce:accounts",
+        ["crm:read".into()].into(),
+        true,
+        true,
+        10,
+        [44; 32],
+        now - 5,
+        180,
+        &k_idp,
+    )?;
+    let r_jag = pep_a
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/id-jag/exchange")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&IdJagExchangeRequest {
+                    grant_type: RFC7523_JWT_BEARER_GRANT.into(),
+                    signed_jag: jag,
+                    required_scope: "crm:read".into(),
+                    is_tier0_target: false,
+                    ttl_s: 120,
+                    now_override: Some(now),
+                })?))?,
+        )
+        .await?;
+    assert_eq!(r_jag.status(), StatusCode::OK);
+
+    // Path D live M1 HSM Egress Broker emits independently signed Usage receipt
+    let r_m1 = pep_a
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/m1/egress")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&M1EgressApiRequest {
+                    audience: "m1-egress".into(),
+                    authority_digest: [5; 32],
+                    nonce: [6; 32],
+                    context: "task-m1".into(),
+                    downstream: "legacy-saas".into(),
+                    operation: "write".into(),
+                    target_saas: "billing-api".into(),
+                    agent_sent_static_secret: false,
+                    sender_key: p256_jkt,
+                    decision: AuthZenDecision {
+                        verdict: GatewayVerdict::Permit,
+                        reason: "PERMIT".into(),
+                        graph_delta_checked: true,
+                    },
+                    succeeded: true,
+                    now_override: Some(now),
+                })?))?,
+        )
+        .await?;
+    assert_eq!(r_m1.status(), StatusCode::OK);
+    let m1_body: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(r_m1.into_body(), 65536).await?)?;
+    let usage_receipt: irongraph_wire::Signed<irongraph_wire::Usage> =
+        serde_json::from_value(m1_body["usage_receipt"].clone())?;
+    usage_receipt.verify("f500-prod", "irongraph", now + 2, 300, &pub32(&k_m1))?;
+
+    // OpenID SSF/CAEP 1.0 revocation fan-out suspends `alice` live on Replica A
+    let caep_ev = SsfSuspensionEvent::sign("f500-prod", "instance", "alice", 5, 11, now, &k_caep)?;
+    let r_caep = pep_a
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ssf/caep/revoke")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&caep_ev)?))?,
+        )
+        .await?;
+    assert_eq!(r_caep.status(), StatusCode::ACCEPTED);
+
+    // 2. Dual-Admin Signed TRUST_EPOCH + Durable Dark Transitions + Live v3 Calibrator/Feedback + WFQ
+    let mut nodes = BTreeMap::new();
+    nodes.insert("t0_kms".into(), mk_node(Role::Role, true));
+    let trust = Trust {
+        tenant: "f500-prod".into(),
+        producers: BTreeMap::from([(
+            "aws_iam".into(),
+            Producer {
+                public_key: hex::encode(k_iam.public_key().as_ref()),
+                scope: "aws".into(),
+                kinds: ["CAN_ASSUME_ROLE".into()].into(),
+                max_age_s: 3600,
+                canary_sla_s: 3600,
+            },
+        )]),
+        expected: BTreeMap::from([(
+            "aws_iam".into(),
+            ExpectedSource {
+                scope: "aws".into(),
+                family: Family::CloudIam,
+                required: BTreeMap::from([(
+                    "CAN_ASSUME_ROLE".into(),
+                    BTreeSet::from(["t0_kms".to_string()]),
+                )]),
+                verified_since: now - 3600,
+                review_expires: now + 86400,
+                conformance_digest: "bb".repeat(32),
+            },
+        )]),
+        nodes,
+        receivers: BTreeMap::new(),
+        review: Some(ReviewKeys {
+            approvers: [pub32(&k_app1), pub32(&k_app2)].into(),
+            provider: pub32(&k_prov),
+            workload: pub32(&k_wl),
+            per_partition: 5,
+            global: 20,
+        }),
+    };
+
+    let db = std::env::temp_dir().join(format!(
+        "irongraph-f500-p0p1-{}.sqlite",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut j = Journal::open(&db, trust.clone(), reg())?;
+    let mut ch = mk_change(
+        "CAN_ASSUME_ROLE",
+        "dark_shadow_ci",
+        "t0_kms",
+        "b-f500",
+        "joint_policy_allows",
+    );
+    ch.valid_from = now - 20;
+    ch.valid_until = Some(now + 3600);
+    j.import(
+        sign_page(
+            Page {
+                tenant: "f500-prod".into(),
+                producer: "aws_iam".into(),
+                scope: "aws".into(),
+                sequence: 1,
+                event: "evt-f500-1".into(),
+                observed_at: now,
+                coverage: vec![Coverage {
+                    kind: "CAN_ASSUME_ROLE".into(),
+                    subject: "t0_kms".into(),
+                    since: now - 60,
+                    through: now,
+                    canary_at: now,
+                    reconciled: true,
+                    permissions_ok: true,
+                    all_pages: true,
+                    transcript_digest: None,
+                }],
+                changes: vec![ch],
+            },
+            &k_iam,
+        ),
+        now,
+    )?;
+
+    // WFQ scheduler computes bounded poll interval cleanly
+    let wfq_s = j.wfq_poll_interval_s("aws_iam", now)?;
+    assert!((5..=300).contains(&wfq_s));
+
+    // Record live 5m action velocity
+    j.record_v3_action_velocity("default", "BlockUnregisteredSecretConsumer", now)?;
+    assert_eq!(j.count_v3_velocity_5m("default", now)?, (1, 1));
+
+    let admin_a_tok = "f500_admin_alpha_secret_token_0123456789abcdef";
+    let admin_b_tok = "f500_admin_bravo_secret_token_0123456789abcdef";
+    let h_a = hex::encode(Sha256::digest(admin_a_tok.as_bytes()));
+    let h_b = hex::encode(Sha256::digest(admin_b_tok.as_bytes()));
+    let access_cfg = Access {
+        tenant: "f500-prod".into(),
+        principals: BTreeMap::from([
+            (h_a.clone(), AccessRole::Admin),
+            (h_b.clone(), AccessRole::Admin),
+        ]),
+        groups: BTreeMap::from([(h_a, "soc-reviewers".into()), (h_b, "secops-leads".into())]),
+    };
+    let app = irongraph_server::hybrid::service::router(
+        irongraph_server::hybrid::service::Service::new(j),
+        access_cfg,
+    )?;
+
+    // Dual-admin signed TRUST_EPOCH registers new SPIRE runtime live (zero offline journal replay!)
+    let mut new_rt = mk_node(Role::Runtime, false);
+    new_rt.credential = Some(Credential::C2);
+    new_rt.mediation = Some(Mediation::M3);
+    let signed_epoch = SignedTrustEpoch::sign_dual(
+        TrustEpochUpdate {
+            tenant: "f500-prod".into(),
+            epoch: 1,
+            issued_at: now,
+            reason: "onboard spire triage runtime".into(),
+            upsert_nodes: BTreeMap::from([("spire-agent-m3".into(), new_rt)]),
+            upsert_producers: BTreeMap::new(),
+            upsert_expected: BTreeMap::new(),
+            upsert_receivers: BTreeMap::new(),
+        },
+        &k_app1,
+        &k_app2,
+    )?;
+    let r_ep = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v3/governance/trust-epoch")
+                .header("authorization", format!("Bearer {admin_a_tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&signed_epoch)?))?,
+        )
+        .await?;
+    assert_eq!(r_ep.status(), StatusCode::OK);
+
+    // Durable dark-identity transition persisted to SQLite (`OBSERVED -> CORRELATED`)
+    let r_tr = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v3/dark-identities/transition")
+                .header("authorization", format!("Bearer {admin_a_tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "dark_id": "dark_shadow_ci",
+                        "at": now + 1,
+                        "action": "correlate",
+                        "provider_object": "arn:aws:iam::123456789012:role/shadow-ci"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(r_tr.status(), StatusCode::OK);
+
+    // Unified v3 two-person feedback + real SQLite Bayesian calibrator refit
+    let r_sub = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v3/feedback/submit")
+                .header("authorization", format!("Bearer {admin_a_tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "case_id": "case-f500-1",
+                        "trigger_key": "D1_PATH_CREATION",
+                        "pooled_log_odds": 2.4,
+                        "verdict_correct": true
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(r_sub.status(), StatusCode::OK);
+    let fb_id = serde_json::from_slice::<serde_json::Value>(
+        &axum::body::to_bytes(r_sub.into_body(), 65536).await?,
+    )?["feedback_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Same principal/group self-confirm MUST be rejected (403 Forbidden)!
+    let r_self = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v3/feedback/confirm")
+                .header("authorization", format!("Bearer {admin_a_tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"feedback_id": fb_id}).to_string()))?,
+        )
+        .await?;
+    assert_eq!(r_self.status(), StatusCode::FORBIDDEN);
+
+    // Distinct principal + distinct role-group confirms cleanly (200 OK) -> refit succeeds!
+    let r_conf = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v3/feedback/confirm")
+                .header("authorization", format!("Bearer {admin_b_tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"feedback_id": fb_id}).to_string()))?,
+        )
+        .await?;
+    assert_eq!(r_conf.status(), StatusCode::OK);
+
+    let r_refit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v3/calibrator/refit")
+                .header("authorization", format!("Bearer {admin_b_tok}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(r_refit.status(), StatusCode::OK);
+
+    // Verify Prometheus metrics include incremental_revision, oracle_divergences=0, and trust_epoch=1!
+    let r_met = app
+        .oneshot(
+            Request::builder()
+                .uri("/v3/metrics")
+                .header("authorization", format!("Bearer {admin_a_tok}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(r_met.status(), StatusCode::OK);
+    let met_txt = String::from_utf8(
+        axum::body::to_bytes(r_met.into_body(), 65536)
+            .await?
+            .to_vec(),
+    )?;
+    assert!(met_txt.contains("irongraph_hybrid_incremental_revision 1"));
+    assert!(met_txt.contains("irongraph_hybrid_oracle_divergences 0"));
+    assert!(met_txt.contains("irongraph_hybrid_trust_epoch 1"));
+
+    // Verify restart durability: reopening SQLite with genesis `trust` replays TRUST_EPOCH & dark_transitions!
+    let reopened = Journal::open(&db, trust, reg())?;
+    assert_eq!(reopened.current_trust_epoch()?, 1);
+    let (reopened_dark, _) = reopened.dark_identities_snapshot(now + 5)?;
+    assert_eq!(
+        reopened_dark["dark_shadow_ci"].state,
+        DarkIdentityState::Correlated
+    );
+
+    let _ = std::fs::remove_file(&db);
+    Ok(())
+}

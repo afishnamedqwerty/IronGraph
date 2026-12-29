@@ -23,6 +23,9 @@ pub struct Health {
     pub dark_identity_rate_bp: u16,
     pub dormant_placement_exposure_count: usize,
     pub dormant_placement_exposure_bp: u16,
+    pub incremental_revision: i64,
+    pub oracle_divergences: u64,
+    pub trust_epoch: i64,
     pub failures: BTreeSet<String>,
     pub shadow_only: bool,
 }
@@ -55,6 +58,9 @@ impl Health {
                 "dormant_placement_exposure_bp",
                 i64::from(self.dormant_placement_exposure_bp),
             ),
+            ("incremental_revision", self.incremental_revision),
+            ("oracle_divergences", self.oracle_divergences as i64),
+            ("trust_epoch", self.trust_epoch),
             ("integrity_faults", self.failures.len() as i64),
         ] {
             text.push_str(&format!(
@@ -69,9 +75,15 @@ fn evaluate_dark_completeness(
     trust: &Trust,
     registry: &Registry,
     live: &View,
+    transitions: &[governance_epoch::DarkTransitionRequest],
     now: i64,
 ) -> (BTreeMap<String, DarkIdentityCase>, CompletenessMetrics) {
     let mut dark_cases = live.dark_identities.clone();
+    for tr in transitions {
+        if let Some(dc) = dark_cases.get_mut(&tr.dark_id) {
+            let _ = governance_epoch::apply_dark_transition_to_case(dc, tr);
+        }
+    }
     let mut scopes: BTreeSet<_> = live
         .verified()
         .filter_map(|f| f.change.context.as_deref())
@@ -147,10 +159,12 @@ impl Journal {
         ensure!(now >= 0, "invalid clock");
         let rows = self.rows(i64::MAX)?;
         let live = View::replay(&self.registry, &self.trust, &rows, now);
+        let transitions = self.load_dark_transitions()?;
         Ok(evaluate_dark_completeness(
             &self.trust,
             &self.registry,
             &live,
+            &transitions,
             now,
         ))
     }
@@ -205,8 +219,19 @@ impl Journal {
         let tx = self.conn.unchecked_transaction()?;
         let rows = sync_rows(&tx, &self.trust, &self.cache, i64::MAX)?;
         let live = View::replay(&self.registry, &self.trust, &rows, now);
+        let transitions = self.load_dark_transitions()?;
         let (dark_cases, completeness) =
-            evaluate_dark_completeness(&self.trust, &self.registry, &live, now);
+            evaluate_dark_completeness(&self.trust, &self.registry, &live, &transitions, now);
+        let (incremental_revision, oracle_divergences) = self
+            .cache
+            .lock()
+            .map(|c| (c.incremental_revision, c.oracle_divergences))
+            .unwrap_or((0, 0));
+        let trust_epoch: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(epoch), 0) FROM trust_epochs",
+            [],
+            |r| r.get(0),
+        )?;
         let dark_identities_open = dark_cases
             .values()
             .filter(|c| !matches!(c.state, DarkIdentityState::Retired))
@@ -214,6 +239,9 @@ impl Journal {
         let dark_identity_rate_bp =
             ((completeness.dark_identity_rate.clamp(0.0, 1.0) * 10000.0).round()) as u16;
         let mut failures = stream_faults(&tx)?;
+        if oracle_divergences > 0 {
+            failures.insert("ORACLE_DIVERGENCE".into());
+        }
         let watermark = live.covered_through(&self.trust);
         let max_lag = self
             .trust
@@ -304,6 +332,9 @@ impl Journal {
             dark_identity_rate_bp,
             dormant_placement_exposure_count: completeness.dormant_placement_exposure_count,
             dormant_placement_exposure_bp: completeness.dormant_placement_exposure_bp,
+            incremental_revision,
+            oracle_divergences,
+            trust_epoch,
             failures,
             shadow_only: true,
         })

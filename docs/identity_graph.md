@@ -62,7 +62,7 @@ flowchart TB
 
 ## 2. Integrity-Bound Data Plane & Zero HTTP Graph Mutations
 
-All direct HTTP graph mutation endpoints (`/v1/graph/node`, `/v1/graph/edge`, `/v1/graph/edge/delete`) are **physically removed** in IronGraph v4. Every fact enters strictly through one audited admission gate (`POST /v3/pages` → `Journal::import` in [crates/irongraph-server/src/hybrid.rs](crates/irongraph-server/src/hybrid.rs#L389-L592)), enforcing **seven atomic invariants** inside a single SQLite `IMMEDIATE` transaction:
+All direct HTTP graph mutation endpoints (`/v1/graph/node`, `/v1/graph/edge`, `/v1/graph/edge/delete`) are **physically removed** in IronGraph v4. Every fact enters strictly through one audited admission gate (`POST /v3/pages` → `Journal::import` in [crates/irongraph-server/src/hybrid.rs](../crates/irongraph-server/src/hybrid.rs#L510)), enforcing **eight atomic invariants** inside a single SQLite `IMMEDIATE` transaction:
 
 1. **Ed25519 Signature & Domain Separation**: Verifies the producer's pinned Ed25519 key over canonical `["irongraph.page.v1", page]` bytes (`Trust::verify_for_registry`). HTTP bearer tokens authenticate transport only — **never** producer identity.
 2. **Strict Scope & Kind Binding (`COLLECTOR_KIND_MISMATCH`)**: Each producer key in `trust.json` is bound to one `(scope, kinds)` contract. If a compromised Okta collector signs an AWS `CAN_ASSUME_ROLE` assertion, admission immediately rejects the page with `COLLECTOR_KIND_MISMATCH` without degrading unrelated estate coverage.
@@ -78,12 +78,15 @@ All direct HTTP graph mutation endpoints (`/v1/graph/node`, `/v1/graph/edge`, `/
    - `AiPlatform` / `Endpoint` depend on `Idp` + `CloudIam` + `Vault`
    - `CloudIam` depends on `Idp`; `Vault` depends on `CloudIam` + `Idp`
    - Prevents unrelated collector outages from stalling CI/CD `preflight` while guaranteeing fail-closed coverage across every upstream trust dependency.
+8. **Dynamic Dual-Admin Signed `TRUST_EPOCH` Governance (`POST /v3/governance/trust-epoch`)**:
+   - Implemented in [governance_epoch.rs](../crates/irongraph-server/src/hybrid/governance_epoch.rs), live enterprise inventory promotions (adding newly onboarded hosts/workloads/principals, rotating Tier-0 assets, or promoting a correlated Dark Identity to governed inventory) are submitted as monotonically sequenced `SignedTrustEpoch` deltas signed by **two distinct `trust.json → review.approvers` Ed25519 keys** (`SignedTrustEpoch::sign_dual` / `verify`).
+   - Epochs persist atomically in the SQLite `trust_epochs` table, update the live in-memory `Trust` state and `IncrementalGraphEngine` with **zero offline journal replay and zero server downtime**, replay deterministically on restart, and expose the active epoch on `GET /v3/ready` and `GET /v3/metrics` (`irongraph_hybrid_trust_epoch`).
 
 ---
 
 ## 3. ESR v3 Semantic Registry, Bitemporal Evidence & Uncertainty Bounds
 
-Every edge in the Identity Graph conforms to the compiled **Enterprise Security Representation (ESR v3)** registry ([contracts/tier1/esr_semantic.v3.yaml](contracts/tier1/esr_semantic.v3.yaml), [crates/irongraph-esr/src/lib.rs](crates/irongraph-esr/src/lib.rs)):
+Every edge in the Identity Graph conforms to the compiled **Enterprise Security Representation (ESR v3)** registry ([contracts/tier1/esr_semantic.v3.yaml](../contracts/tier1/esr_semantic.v3.yaml), [crates/irongraph-esr/src/lib.rs](../crates/irongraph-esr/src/lib.rs)):
 
 - **55 strongly-typed edge kinds** across **17 classes** with strict `(from_role, to_role, predicate)` validation (e.g., `CAN_ASSUME_ROLE` requires predicate `joint_policy_allows`; `AUTHENTICATES_AS` requires `active_binding`; `INVOKES_MCP_TOOL` binds exact tool `manifest` SHA-256).
 - **Rich Entity Taxonomy (`Role`)**: `Human`, `Group`, `Role`, `Workload`, `OAuthApp`, `Grant`, `Workflow`, `SecretStore`, `SecretArtifact`, `Runtime`, `Agent`, `AgentClass`, `Tool`, `Resource`, `UntrustedContentSource`, `Host`, `Issuer`, and **`Unclassified`** (synthesized immediately for Brownfield Dark Identities).
@@ -98,7 +101,7 @@ Every edge in the Identity Graph conforms to the compiled **Enterprise Security 
 
 ## 4. The Two-Stage Incremental Graph Engine (Stage A + Stage B + Oracle)
 
-Implemented in [crates/irongraph-graph/src/incremental.rs](crates/irongraph-graph/src/incremental.rs) and [crates/irongraph-graph/src/hybrid.rs](crates/irongraph-graph/src/hybrid.rs), IronGraph deliberately splits **conjunctive IAM policy evaluation** from **disjunctive attack-path reachability**:
+Implemented in [crates/irongraph-graph/src/incremental.rs](../crates/irongraph-graph/src/incremental.rs), [crates/irongraph-graph/src/hybrid.rs](../crates/irongraph-graph/src/hybrid.rs), and wired directly into the live `Journal` hot path in [crates/irongraph-server/src/hybrid.rs](../crates/irongraph-server/src/hybrid.rs), IronGraph deliberately splits **conjunctive IAM policy evaluation** from **disjunctive attack-path reachability**:
 
 ### Stage A — Intra-Principal Effective Policy & Conjunctive Materializer
 
@@ -118,8 +121,8 @@ On the materialized OR-graph, `IncrementalGraphEngine` maintains one **reverse 0
 - **Incremental Insert & Subtree-Bounded Withdrawal Repair**:
   - **Insert**: Relaxes shortest-path distances starting strictly from the inserted edge's head.
   - **Withdrawal**: Invalidates only the downstream subtree hanging off the removed edge in each affected sink forest, then repairs those invalidated vertices locally from surviving out-edges.
-- **Micro-Batching & Interval-Indexed `--at` Queries**: Commits CDC bursts in `<= 250 ms` micro-batches with revision ranges and maintains materialized interval indexes for sub-200 ms `--at` historical explains.
-- **Full-Rebuild Verification Oracle**: Periodically (every `N` batches and on every process restart), runs a clean full rebuild from the signed journal snapshot and compares reachability fact-by-fact against the incremental forest. Any non-zero discrepancy raises a **P0 `engine_fault`**, freezes autonomous actions, and reverts cleanly to the rebuild.
+- **Hot-Path `IncrementalGraphEngine` Execution & Micro-Batching**: Every admitted page inside `Journal::import` updates the resident `IncrementalGraphEngine` via `apply_micro_batch` (eliminating `O(E)` full-journal scans on every page ingest), commits CDC bursts in `<= 250 ms` micro-batches with revision ranges, and maintains materialized interval indexes for sub-200 ms `--at` historical explains.
+- **Restart & Periodic (25-Batch) Full-Rebuild Verification Oracle**: On every process startup and automatically every `25` committed micro-batches, `Journal` invokes `IncrementalGraphEngine::verify_against_full_rebuild()` against the clean signed journal snapshot and compares reachability fact-by-fact. Any non-zero discrepancy raises a **P0 `ORACLE_DIVERGENCE` fault** (`ready = false`, freezing autonomous actions), increments `irongraph_hybrid_oracle_divergences`, and exposes live incremental watermark parity via `irongraph_hybrid_incremental_revision` on `GET /v3/ready` and `GET /v3/metrics`.
 
 ---
 
@@ -155,7 +158,7 @@ $$\text{Capacity}(e) = \text{RegistryBaseEffort}(\text{kind}(e)) + \text{Operati
 
 ### Continuous Detectors Re-Hosted on the Signed Projection
 
-Implemented in [crates/irongraph-detectors/src/hybrid.rs](crates/irongraph-detectors/src/hybrid.rs):
+Implemented in [crates/irongraph-detectors/src/hybrid.rs](../crates/irongraph-detectors/src/hybrid.rs):
 
 | Detector | Trigger Condition | Graph & Evidence Output |
 |---|---|---|
@@ -170,7 +173,7 @@ Implemented in [crates/irongraph-detectors/src/hybrid.rs](crates/irongraph-detec
 
 ### Pre-Merge CI/CD Speculative Gating (`POST /v3/preflight`)
 
-Implemented in [crates/irongraph-server/src/hybrid/admission.rs](crates/irongraph-server/src/hybrid/admission.rs#L50-L168):
+Implemented in [crates/irongraph-server/src/hybrid/admission.rs](../crates/irongraph-server/src/hybrid/admission.rs#L50-L168):
 - Forks the live projection in memory at a pinned `revision` (strictly **read-only**, never mutates the journal, `applied: false`).
 - Applies the proposed Terraform/Pulumi/Crossplane/GitHub IAM diff (`candidate` page) and compares `before` vs. `after` across every active context.
 - Scopes baseline fault checks strictly to `baseline.faults_intersecting(trust, affected_nodes, affected_producers)` (e.g., a stale Snowflake collector never blocks a GitHub IAM PR).
@@ -178,8 +181,8 @@ Implemented in [crates/irongraph-server/src/hybrid/admission.rs](crates/irongrap
 
 ### Live Inline Agent Enforcement (`POST /v3/gatehouse/delta` & `Journal::attest`)
 
-- **`POST /v3/gatehouse/delta`** ([service.rs](crates/irongraph-server/src/hybrid/service.rs#L275-L335)): Read-only `graph.delta.v1` check invoked by the Central STS and Gatehouse v2 PEP on `(subject, runtime, tool, downstream, target)`. Returns `protected_step_up_required`, `required_mediation` (`"M3"` vs. `"M2"`), `dark_identities_involved`, active `faults`, and `signed_by_http: false` (§5.1 key separation).
-- **`Journal::attest`** ([authority.rs](crates/irongraph-server/src/hybrid/authority.rs)): Offline/isolated signer verifying `C2`/`C3` sender binding, `M2`/`M3` mediation (`M3` mandatory for protected routes), zero standing/ambient fallbacks, exact tool manifest & intent binding, and bounded TTL (`<= 60 s` protected / `<= 180 s` standard).
+- **`POST /v3/gatehouse/delta`** ([service.rs](../crates/irongraph-server/src/hybrid/service.rs)): Read-only `graph.delta.v1` check invoked by the Central STS and the standalone `ig-gatehouse-pep` inline PEP daemon on `(subject, runtime, tool, downstream, target)`. Returns `protected_step_up_required`, `required_mediation` (`"M3"` vs. `"M2"`), `dark_identities_involved`, active `faults`, and `signed_by_http: false` (§5.1 key separation).
+- **`Journal::attest`** ([authority.rs](../crates/irongraph-server/src/hybrid/authority.rs)): Offline/isolated signer verifying `C2`/`C3` sender binding, `M2`/`M3` mediation (`M3` mandatory for protected routes), zero standing/ambient fallbacks, exact tool manifest & intent binding, and bounded TTL (`<= 60 s` protected / `<= 180 s` standard).
 - **`POST /v3/usage`**: Reconciles independently signed resource/M1-broker `Signed<Usage>` receipts against attested `Authority` nonces inside SQLite.
 
 ---
@@ -216,23 +219,27 @@ irongraph-server hybrid ... cutover cutover_proof.json
 | `POST /v3/preflight` | `analyst` | Read-only pre-merge IaC / RBAC speculative graph gate |
 | `POST /v3/gatehouse/delta` | `analyst` | Read-only decision-time `graph.delta.v1` step-up & dark-identity oracle |
 | `GET /v3/dark-identities` | `analyst` | Live Discovery by Contradiction P1 cases & `CompletenessMetrics` |
+| `POST /v3/dark-identities/transition` | `admin` | Durable 7-state dark-identity lifecycle transitions (`CORRELATED → RETIRED / ACCEPTED`), persisted in SQLite `dark_transitions` |
+| `POST /v3/governance/trust-epoch` | `admin` | Dual-admin Ed25519-signed live `TRUST_EPOCH` inventory/Tier-0 updates (zero offline journal replay) |
+| `POST /v3/feedback/submit` & `/confirm` | `analyst` / `admin` | Unified v3 authenticated two-person SOC verdict adjudication (persisted in SQLite `v3_feedback`) |
+| `POST /v3/calibrator/refit` | `admin` | Refits and persists the live SQLite `HierarchicalBayesianCalibrator` (`v3_calibrator_state`) |
 | `GET /v3/maturity` | `analyst` | Live tenant APM L3–L5 maturity assessment & Standing-Trust Half-Life |
-| `GET /v3/ready` & `GET /v3/metrics` | `analyst` | Watermark readiness, integrity faults, dark-identity & dormant-exposure Prometheus gauges |
-| `POST /v3/triage` | `admin` | Lineage-enriched self-hosted SGLang OODA triage + WORM ledger append |
+| `GET /v3/ready` & `GET /v3/metrics` | `analyst` | Watermark readiness, `incremental_revision`, `oracle_divergences`, `trust_epoch`, integrity faults, dark-identity & dormant-exposure Prometheus gauges |
+| `POST /v3/triage` | `admin` | Lineage-enriched self-hosted SGLang OODA triage + live Bayesian calibrator + durable 5m velocity + WORM ledger append |
 
-### Engineering Performance Budgets (`docs/IronGraph_v4_spec.md`)
+### Engineering Performance Budgets ([IronGraph_v4_spec.md](IronGraph_v4_spec.md))
 
 | Metric | Target Acceptance Budget |
 |---|---|
 | Micro-batch commit cadence | `<= 250 ms` |
 | Mutation-to-delta P99 (1M edges, 10 Tier-0 sinks, 8 cores) | `< 2 s` |
 | Interval-indexed `--at` `explain` at 1M facts | `< 200 ms` |
-| Full-rebuild verification oracle | `< 10 min` (`0` tolerated divergence) |
+| Full-rebuild verification oracle | Every 25 batches + startup (`0` tolerated divergence; `< 10 min`) |
 
 ### Reference Map
 
-- **Two-Stage Incremental Graph Engine & Costed Cuts**: [crates/irongraph-graph/src/incremental.rs](crates/irongraph-graph/src/incremental.rs), [crates/irongraph-graph/src/hybrid.rs](crates/irongraph-graph/src/hybrid.rs)
-- **Signed Journal, Admission & Preflight**: [crates/irongraph-server/src/hybrid.rs](crates/irongraph-server/src/hybrid.rs), [crates/irongraph-server/src/hybrid/admission.rs](crates/irongraph-server/src/hybrid/admission.rs), [crates/irongraph-server/src/hybrid/service.rs](crates/irongraph-server/src/hybrid/service.rs)
-- **ESR v3 Semantic Registry**: [contracts/tier1/esr_semantic.v3.yaml](contracts/tier1/esr_semantic.v3.yaml), [crates/irongraph-esr/src/lib.rs](crates/irongraph-esr/src/lib.rs)
-- **Continuous Detectors (D1–D8)**: [crates/irongraph-detectors/src/hybrid.rs](crates/irongraph-detectors/src/hybrid.rs)
-- **Companion Guides**: [brownfield.md](brownfield.md), [auto_identity_federation.md](auto_identity_federation.md), [deploy_guide.md](deploy_guide.md)
+- **Two-Stage Incremental Graph Engine & Costed Cuts**: [crates/irongraph-graph/src/incremental.rs](../crates/irongraph-graph/src/incremental.rs), [crates/irongraph-graph/src/hybrid.rs](../crates/irongraph-graph/src/hybrid.rs)
+- **Signed Journal, Hot-Path Incremental Oracle & Dual-Admin `TRUST_EPOCH`**: [crates/irongraph-server/src/hybrid.rs](../crates/irongraph-server/src/hybrid.rs), [crates/irongraph-server/src/hybrid/governance_epoch.rs](../crates/irongraph-server/src/hybrid/governance_epoch.rs), [crates/irongraph-server/src/hybrid/admission.rs](../crates/irongraph-server/src/hybrid/admission.rs), [crates/irongraph-server/src/hybrid/service.rs](../crates/irongraph-server/src/hybrid/service.rs)
+- **ESR v3 Semantic Registry**: [contracts/tier1/esr_semantic.v3.yaml](../contracts/tier1/esr_semantic.v3.yaml), [crates/irongraph-esr/src/lib.rs](../crates/irongraph-esr/src/lib.rs)
+- **Continuous Detectors (D1–D8)**: [crates/irongraph-detectors/src/hybrid.rs](../crates/irongraph-detectors/src/hybrid.rs)
+- **Companion Guides**: [brownfield.md](brownfield.md), [auto_identity_federation.md](auto_identity_federation.md), [graph_IR_OODA_reasoning.md](graph_IR_OODA_reasoning.md), [deploy_guide.md](deploy_guide.md)

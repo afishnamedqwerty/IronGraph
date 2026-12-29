@@ -36,7 +36,7 @@ irongraph-esr.workspace = true
 
 ring.workspace = true
 reqwest.workspace = true
+gatehouse = { path = "../../gatehouse" }
 
 [dev-dependencies]
-gatehouse={ path = "../../gatehouse" }
 tower = { workspace = true, features = ["util"] }

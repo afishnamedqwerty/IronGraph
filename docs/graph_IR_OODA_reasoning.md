@@ -55,7 +55,7 @@ flowchart TB
 
 ## 2. WORLDSIM Dataset Factory & Tinker Fine-Tuning (`causal_factory/`)
 
-Rather than shipping a generic cloud-hosted prompt wrapper, IronGraph includes a reproducible **5-tier causal dataset factory** ([causal_factory/run_enterprise_factory.sh](causal_factory/run_enterprise_factory.sh)) so each organization tunes its own private **`inkling-2-mini-secgraph`** checkpoint on its own structural topology and base rates without exposing raw secrets or production PII:
+Rather than shipping a generic cloud-hosted prompt wrapper, IronGraph includes a reproducible **5-tier causal dataset factory** ([causal_factory/run_enterprise_factory.sh](../causal_factory/run_enterprise_factory.sh)) so each organization tunes its own private **`inkling-2-mini-secgraph`** checkpoint on its own structural topology and base rates without exposing raw secrets or production PII:
 
 ### The 5-Tier Causal Training & Evaluation Curriculum
 
@@ -107,7 +107,7 @@ TINKER_MODE="" bash causal_factory/run_enterprise_factory.sh \
 
 ### Mandatory Gate 0 Compatibility Check
 
-No newly fine-tuned checkpoint may enter production until **`gate0-check`** verifies an exact match between its `training_manifest.yaml` and the live server's [contracts/manifest.yaml](contracts/manifest.yaml) (OCSF schema, ESR digest, collector models, freshness registry, AWF registry, Tier-0 registry, payload schema, tool API, prompt version, verdict schema, and Cedar bundle):
+No newly fine-tuned checkpoint may enter production until **`gate0-check`** verifies an exact match between its `training_manifest.yaml` and the live server's [contracts/manifest.yaml](../contracts/manifest.yaml) (OCSF schema, ESR digest, collector models, freshness registry, AWF registry, Tier-0 registry, payload schema, tool API, prompt version, verdict schema, and Cedar bundle):
 
 ```bash
 target/release/irongraph-server gate0-check \
@@ -122,14 +122,14 @@ IronGraph enforces **CaMeL-style structural model separation** across two dedica
 
 | Pool | Launcher Script | Port & GPU Taint | Responsibilities & Hard Constraints |
 |---|---|---|---|
-| **Pool 1 — Privileged Verdict Reasoner** | [deploy/sglang/launch_verdict.sh](deploy/sglang/launch_verdict.sh) | `:30000` (`gpu-pool=secgraph-verdict`) | Serves `inkling-2-mini-secgraph` (`262144` context, `--grammar-backend xgrammar` constrained JSON decoding, `--reasoning-parser`, `--tool-call-parser`, SPIFFE mTLS). Sees **strictly positional aliases** (`N01..N99`, `G01..G99`, `E01..E99`, `V01..V32`) and sanitized summaries — never raw attacker text. |
-| **Pool 2 — Quarantined Summarizer** | [deploy/sglang/launch_summarizer.sh](deploy/sglang/launch_summarizer.sh) | `:30001` (`gpu-pool=secgraph-summarizer-quarantine`) | Serves `secgraph-summarizer` (`16384` context, `--grammar-backend xgrammar`). **ZERO tool definitions, ZERO verdict authority, ZERO Cedar/API egress.** Solely distills attacker-writable text fields into bounded schema-constrained summaries before enrichment. |
+| **Pool 1 — Privileged Verdict Reasoner** | [deploy/sglang/launch_verdict.sh](../deploy/sglang/launch_verdict.sh) | `:30000` (`gpu-pool=secgraph-verdict`) | Serves `inkling-2-mini-secgraph` (`262144` context, `--grammar-backend xgrammar` constrained JSON decoding, `--reasoning-parser`, `--tool-call-parser`, SPIFFE mTLS). Sees **strictly positional aliases** (`N01..N99`, `G01..G99`, `E01..E99`, `V01..V32`) and sanitized summaries — never raw attacker text. |
+| **Pool 2 — Quarantined Summarizer** | [deploy/sglang/launch_summarizer.sh](../deploy/sglang/launch_summarizer.sh) | `:30001` (`gpu-pool=secgraph-summarizer-quarantine`) | Serves `secgraph-summarizer` (`16384` context, `--grammar-backend xgrammar`). **ZERO tool definitions, ZERO verdict authority, ZERO Cedar/API egress.** Solely distills attacker-writable text fields into bounded schema-constrained summaries before enrichment. |
 
 ---
 
 ## 4. The Bounded Graph-Conditioned OODA Loop & 4 Read-Only Hybrid MCP Tools
 
-When a detector (D1–D8) or analyst triggers `POST /v3/triage` (or CLI `irongraph-server hybrid triage`), [crates/irongraph-server/src/hybrid/triage.rs](crates/irongraph-server/src/hybrid/triage.rs) executes a deterministic **Observe → Orient → Decide → Act-Proposal** loop anchored to a single pinned SQLite journal revision:
+When a detector (D1–D8) or analyst triggers `POST /v3/triage` (or CLI `irongraph-server hybrid triage`), [crates/irongraph-server/src/hybrid/triage.rs](../crates/irongraph-server/src/hybrid/triage.rs) executes a deterministic **Observe → Orient → Decide → Act-Proposal** loop anchored to a single pinned SQLite journal revision:
 
 1. **Observe & Snapshot Pinning (`prepare_triage_snapshot`)**:
    - Pins one immutable `(revision, valid_at, context)` snapshot from the signed lineage journal and Stage A+B graph projection.
@@ -159,11 +159,14 @@ IronGraph **never** lets an LLM declare its own confidence score:
 1. **V13 & V14 Hard Citation Verifiers**:
    - **V13 (Evidence Grounding)**: Every alias cited in `decisive_evidence` and hypothesis `supporting`/`refuting` arrays must exist in the pinned snapshot or tool outputs returned during that exact OODA run (zero hallucinated citations).
    - **V14 (Coverage & Attribution Soundness)**: On negative-evidence/consumer-drift detectors (`D6A`), verifies `lineage.get_collector_coverage` was actually invoked and its verified coverage alias `E##` is cited in `decisive_evidence`; verifies Tier-0 operational dependency is separated from attacker reachability.
-2. **External Hierarchical Bayesian + Isotonic Calibrator (`crates/irongraph-calibrator/`)**:
-   - Computes calibrated `calibrator_score_bp` (`0..=10000`) and credible interval width `calibrator_ci_width_bp` strictly **outside** the LLM using historical adjudicated precision per `(detector, triage_class, collector_freshness)`.
-3. **Authenticated Two-Person Adjudication (`POST /v1/feedback/submit` → `POST /v1/feedback/confirm`)**:
-   - Human SOC analysts label shadow verdicts to refit the calibrator (`POST /v1/calibrator/refit`).
+2. **Live SQLite-Persisted Hierarchical Bayesian + Isotonic Calibrator (`crates/irongraph-calibrator/`)**:
+   - Wired directly into the v3 triage hot path ([triage.rs](../crates/irongraph-server/src/hybrid/triage.rs) + `Journal::load_v3_calibrator` in [governance_epoch.rs](../crates/irongraph-server/src/hybrid/governance_epoch.rs)), IronGraph loads the persisted `HierarchicalBayesianCalibrator` (`v3_calibrator_state`) and computes `score_log_odds` strictly **outside** the LLM from the model's `triage_class`, graph/coverage signals, and historical adjudicated outcomes.
+   - Automatically selects **Regime 1** (Hierarchical Bayesian Beta-Binomial shrinkage when verified sample count is low) or **Regime 2** (PAVA Isotonic Regression with Wilson lower/upper credible bounds once sufficient live labels accrue), recording `raw_pooled_log_odds`, `calibration_regime`, `calibrator_score_bp` (`0..=10000`), and `calibrator_ci_width_bp` directly onto every `V3TriageRecord` in the WORM ledger.
+3. **Unified v3 Authenticated Two-Person Adjudication (`POST /v3/feedback/submit` → `POST /v3/feedback/confirm` → `POST /v3/calibrator/refit`)**:
+   - Human SOC analysts submit adjudicated labels for shadow verdicts via **`POST /v3/feedback/submit`** (persisted in SQLite `v3_feedback`), confirm them via **`POST /v3/feedback/confirm`**, and trigger live recalibration via **`POST /v3/calibrator/refit`** (updating `v3_calibrator_state` atomically with zero server restart; NGINX mTLS ingress configured in [nginx.conf.example](../deploy/production/nginx.conf.example)).
    - `confirm` enforces an **authenticated two-person rule** bound to transport-derived credentials (`AuthenticatedPrincipal`): the confirming caller must hold both a **distinct authenticated principal AND a distinct role-group** from the submitting analyst — preventing self-confirmation or spoofed `analyst_id` headers.
+4. **Durable 5-Minute Action Velocity Enforcement (`v3_action_velocity`)**:
+   - Before Cedar v4.1 evaluates any proposed autonomous action, `Journal::count_v3_velocity_5m` reads the persisted sliding 5-minute action counters from SQLite `v3_action_velocity` to populate `partition_actions_5m` and `global_actions_5m` — and `Journal::record_v3_action_velocity` durably logs every permitted execution so velocity ceilings survive process restarts and cannot be bypassed via crash/restart loops.
 
 ---
 
@@ -173,7 +176,7 @@ A model verdict **never executes an action directly**. Every `proposed_action` i
 
 ### 1. Track A Cedar v4.1 SOAR Policy Bundle (`contracts/policies/track_a_v4.1.cedar` — 11 Actions)
 
-Evaluated by `HybridPdp` ([crates/irongraph-cedar/src/hybrid.rs](crates/irongraph-cedar/src/hybrid.rs)):
+Evaluated by `HybridPdp` ([crates/irongraph-cedar/src/hybrid.rs](../crates/irongraph-cedar/src/hybrid.rs)):
 
 | Action | Authorized Principal | Calibrator Floor & CI Ceiling | Key Deterministic Guardrails |
 |---|---|---|---|
@@ -190,7 +193,7 @@ Every autonomous permit additionally requires: `coverage_complete`, `all_relevan
 
 ### 2. Frontier Ensemble Cedar Bundle (`contracts/policies/gatehouse_ensemble_v4.cedar` — 8 Invariants)
 
-Evaluated by `FrontierEnsemblePdp` alongside out-of-band signed cognitive telemetry (`SignedCognitiveTelemetry`, `DepthSimplexSessionRatchet`, and `CollusionTracker` in [cognitive.rs](crates/irongraph-server/src/hybrid/cognitive.rs)):
+Evaluated by `FrontierEnsemblePdp` alongside out-of-band signed cognitive telemetry (`SignedCognitiveTelemetry`, `DepthSimplexSessionRatchet`, and `CollusionTracker` in [cognitive.rs](../crates/irongraph-server/src/hybrid/cognitive.rs)):
 - Blocks Retry-Until-Pass (`>= 3` denials/15m), Compaction Forcing (`>= 3` compactions/30m), Model 7 `DepthSimplex` divergence (`>= 7500 bp` / `>= 8000 bp`), any access to `Monitoring_Cedar_DepthSimplex_Canaries`, cyclic/`> 3` depth/non-human `act` chains, wildcard tools, non-monotonic capabilities, and `Tier0_ControlPlane` mutations without `fido2_quorum_count >= 2`.
 - Emits uniform opaque `GATEHOUSE_POLICY_DENIED` to agents while pinning full diagnostics to WORM.
 
@@ -206,11 +209,11 @@ Before any server starts (`build.sh`, `igctl.py doctor`, systemd `ExecStartPre`)
 
 ### Immutable Hash-Chained WORM Forensic Ledger (`GET /v3/ledger`)
 
-Every `V3TriageRecord` — including pinned `revision`, `mapping_digest`, `invoked_tools`, V13/V14 results, `calibrator_score_bp`, `cedar_decisions`, and canonical `decisive_evidence_canonical` — is appended inside SQLite `triage_ledger` as a **SHA-256 hash chain** (`prev_sha256` → `entry_sha256`). `GET /v3/ledger` recomputes the entire chain and returns `chain_verified: true|false` for legal, compliance, and incident-command review. Ship periodic signed checkpoints to external immutable storage (S3 Object Lock Compliance mode) to prevent host-root rollback.
+Every `V3TriageRecord` — including pinned `revision`, `mapping_digest`, `invoked_tools`, V13/V14 results, `raw_pooled_log_odds`, `calibration_regime`, `calibrator_score_bp`, `calibrator_ci_width_bp`, `cedar_decisions`, and canonical `decisive_evidence_canonical` — is appended inside SQLite `triage_ledger` as a **SHA-256 hash chain** (`prev_sha256` → `entry_sha256`). `GET /v3/ledger` recomputes the entire chain and returns `chain_verified: true|false` for legal, compliance, and incident-command review. Ship periodic signed checkpoints to external immutable storage (S3 Object Lock Compliance mode) to prevent host-root rollback.
 
 ### 9 Native SOC/SOAR Connectors with Signed Delivery Receipts
 
-Format any hybrid case or WORM verdict via `POST /v3/connectors/format` ([crates/irongraph-server/src/connectors.rs](crates/irongraph-server/src/connectors.rs)) or automate delivery via `integrations.json → sink`:
+Format any hybrid case or WORM verdict via `POST /v3/connectors/format` ([crates/irongraph-server/src/connectors.rs](../crates/irongraph-server/src/connectors.rs)) or automate delivery via `integrations.json → sink`:
 
 | Connector ID | Platform | Delivery Guarantee |
 |---|---|---|
@@ -239,11 +242,11 @@ IronGraph boots in **`shadow_only = true` / `autonomy_enabled = false`** (`OBSER
 
 | Component | Location |
 |---|---|
-| **WORLDSIM Dataset Factory & Tinker Pipeline** | [causal_factory/run_enterprise_factory.sh](causal_factory/run_enterprise_factory.sh), [causal_factory/scripts/](causal_factory/scripts/), [causal_factory/worldsim/](causal_factory/worldsim/) |
-| **Semantic Contracts & Gate 0 Manifest** | [contracts/manifest.yaml](contracts/manifest.yaml), [contracts/collector_models.yaml](contracts/collector_models.yaml) |
-| **Self-Hosted SGLang Launchers & K8s Isolation** | [deploy/sglang/launch_verdict.sh](deploy/sglang/launch_verdict.sh), [deploy/sglang/launch_summarizer.sh](deploy/sglang/launch_summarizer.sh), [deploy/k8s/irongraph-t0-isolation.yaml](deploy/k8s/irongraph-t0-isolation.yaml) |
-| **v3.2 Graph-Conditioned OODA Triage & WORM Ledger** | [crates/irongraph-server/src/hybrid/triage.rs](crates/irongraph-server/src/hybrid/triage.rs), [crates/irongraph-mcp/src/hybrid.rs](crates/irongraph-mcp/src/hybrid.rs), [crates/irongraph-sglang/src/lib.rs](crates/irongraph-sglang/src/lib.rs) |
-| **External Calibrator & Cognitive Telemetry Fusion** | [crates/irongraph-calibrator/src/lib.rs](crates/irongraph-calibrator/src/lib.rs), [crates/irongraph-server/src/hybrid/cognitive.rs](crates/irongraph-server/src/hybrid/cognitive.rs) |
-| **Cedar v4.1 (11 Actions) & Frontier Ensemble (8 Invariants)** | [contracts/policies/track_a_v4.1.cedar](contracts/policies/track_a_v4.1.cedar), [contracts/policies/gatehouse_ensemble_v4.cedar](contracts/policies/gatehouse_ensemble_v4.cedar), [crates/irongraph-cedar/src/hybrid.rs](crates/irongraph-cedar/src/hybrid.rs) |
-| **9 SOC/SOAR Connectors & Rollout Qualification** | [crates/irongraph-server/src/connectors.rs](crates/irongraph-server/src/connectors.rs), [deploy/production/igctl.py](deploy/production/igctl.py) |
+| **WORLDSIM Dataset Factory & Tinker Pipeline** | [causal_factory/run_enterprise_factory.sh](../causal_factory/run_enterprise_factory.sh), [causal_factory/scripts/](../causal_factory/scripts/), [causal_factory/worldsim/](../causal_factory/worldsim/) |
+| **Semantic Contracts & Gate 0 Manifest** | [contracts/manifest.yaml](../contracts/manifest.yaml), [contracts/collector_models.yaml](../contracts/collector_models.yaml) |
+| **Self-Hosted SGLang Launchers & K8s Isolation** | [deploy/sglang/launch_verdict.sh](../deploy/sglang/launch_verdict.sh), [deploy/sglang/launch_summarizer.sh](../deploy/sglang/launch_summarizer.sh), [deploy/k8s/irongraph-t0-isolation.yaml](../deploy/k8s/irongraph-t0-isolation.yaml) |
+| **v3.2 Graph-Conditioned OODA Triage & WORM Ledger** | [crates/irongraph-server/src/hybrid/triage.rs](../crates/irongraph-server/src/hybrid/triage.rs), [crates/irongraph-mcp/src/hybrid.rs](../crates/irongraph-mcp/src/hybrid.rs), [crates/irongraph-sglang/src/lib.rs](../crates/irongraph-sglang/src/lib.rs) |
+| **Live External Calibrator, v3 Two-Person Feedback & Durable Velocity** | [crates/irongraph-calibrator/src/bayesian.rs](../crates/irongraph-calibrator/src/bayesian.rs), [crates/irongraph-server/src/hybrid/governance_epoch.rs](../crates/irongraph-server/src/hybrid/governance_epoch.rs), [crates/irongraph-server/src/hybrid/cognitive.rs](../crates/irongraph-server/src/hybrid/cognitive.rs) |
+| **Cedar v4.1 (11 Actions) & Frontier Ensemble (8 Invariants)** | [contracts/policies/track_a_v4.1.cedar](../contracts/policies/track_a_v4.1.cedar), [contracts/policies/gatehouse_ensemble_v4.cedar](../contracts/policies/gatehouse_ensemble_v4.cedar), [crates/irongraph-cedar/src/hybrid.rs](../crates/irongraph-cedar/src/hybrid.rs) |
+| **9 SOC/SOAR Connectors & Rollout Qualification** | [crates/irongraph-server/src/connectors.rs](../crates/irongraph-server/src/connectors.rs), [deploy/production/igctl.py](../deploy/production/igctl.py) |
 | **Companion Enterprise Guides** | [brownfield.md](brownfield.md), [identity_graph.md](identity_graph.md), [auto_identity_federation.md](auto_identity_federation.md), [deploy_guide.md](deploy_guide.md) |

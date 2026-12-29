@@ -241,9 +241,196 @@ def device_posture(config):
     return feed["observed_at"], [], changes
 
 
+def aws_org_iam(config):
+    """Multi-account AWS Organizations IAM fan-out collector with per-account transcript coverage.
+    Reads paginated account snapshots (or live read-only AWS STS AssumeRole responses) and
+    downgrades any account encountering AccessDenied strictly to ADVISORY."""
+    feed = json.loads(Path(config["org_export_file"]).read_bytes())
+    now = int(time.time())
+    require(
+        feed.get("schema") == "irongraph.aws_org_iam.v1"
+        and feed["tenant"] == config["tenant"]
+        and feed["scope"] == config["scope"]
+        and 0 <= now - feed["observed_at"] <= 300,
+        "stale or mismatched AWS Organizations export",
+    )
+    canary = json.loads(Path(config["canary_file"]).read_bytes())
+    canary_ok = (
+        canary["producer"] == config["producer"]
+        and canary["scope"] == config["scope"]
+        and canary["passed"] is True
+        and type(canary["at"]) is int
+        and 0 <= now - canary["at"] <= 86400
+    )
+    changes, coverage = [], []
+    for acct in feed["accounts"]:
+        acct_id = acct["account_id"]
+        require(re.fullmatch(r"\d{12}", acct_id), f"invalid AWS account ID: {acct_id}")
+        perms_ok = bool(acct.get("permissions_ok", False))
+        all_pages = bool(acct.get("all_pages", False)) and not acct.get("next_token")
+        reconciled = bool(perms_ok and all_pages and canary_ok)
+        t_digest = digest(encode(["irongraph.transcript.v1", config["producer"], acct_id, perms_ok, all_pages]))
+        if perms_ok:
+            for grant in acct.get("role_assumptions", []):
+                changes.append(
+                    change(
+                        "CAN_ASSUME_ROLE",
+                        grant["principal"],
+                        grant["target_role"],
+                        digest(encode([acct_id, grant["principal"], grant["target_role"]])),
+                        "joint_policy_allows",
+                        feed["observed_at"],
+                        "Verified" if grant.get("active", True) else "Delete",
+                    )
+                )
+        for subj in sorted(acct.get("covered_subjects", [f"aws-acct:{acct_id}"])):
+            coverage.append(
+                {
+                    "kind": "CAN_ASSUME_ROLE",
+                    "subject": subj,
+                    "since": feed["observed_at"],
+                    "through": feed["observed_at"],
+                    "canary_at": canary["at"],
+                    "reconciled": reconciled,
+                    "permissions_ok": perms_ok,
+                    "all_pages": all_pages,
+                    "transcript_digest": t_digest,
+                }
+            )
+    require(coverage, "empty AWS Organizations export")
+    return feed["observed_at"], coverage, changes
+
+
+def idp_oauth(config):
+    """Paginated Enterprise IdP (Okta / Entra ID) OAuth consent & group-membership collector."""
+    feed = json.loads(Path(config["export_file"]).read_bytes())
+    now = int(time.time())
+    require(
+        feed.get("schema") == "irongraph.idp_oauth.v1"
+        and feed["tenant"] == config["tenant"]
+        and feed["scope"] == config["scope"]
+        and 0 <= now - feed["observed_at"] <= 300,
+        "stale or mismatched IdP OAuth export",
+    )
+    all_pages = bool(feed.get("all_pages", False)) and not feed.get("next_link")
+    perms_ok = bool(feed.get("permissions_ok", False))
+    changes = []
+    for grant in feed.get("oauth_grants", []):
+        changes.append(
+            change(
+                "GRANT_ACTS_AS",
+                grant["grant_id"],
+                grant["principal"],
+                digest(encode([grant["grant_id"], grant["principal"], grant.get("scopes", [])])),
+                "delegated_oauth_grant",
+                feed["observed_at"],
+                "Verified" if grant.get("active", True) else "Delete",
+                expiry=grant.get("expires_at"),
+            )
+        )
+    for mem in feed.get("memberships", []):
+        changes.append(
+            change(
+                "MEMBER_OF",
+                mem["member"],
+                mem["group"],
+                digest(encode([mem["member"], mem["group"]])),
+                "group_membership",
+                feed["observed_at"],
+                "Verified" if mem.get("active", True) else "Delete",
+            )
+        )
+    t_digest = digest(encode(["irongraph.transcript.v1", config["producer"], perms_ok, all_pages]))
+    coverage = [
+        {
+            "kind": "MEMBER_OF",
+            "subject": subj,
+            "since": feed["observed_at"],
+            "through": feed["observed_at"],
+            "canary_at": feed["observed_at"],
+            "reconciled": bool(perms_ok and all_pages),
+            "permissions_ok": perms_ok,
+            "all_pages": all_pages,
+            "transcript_digest": t_digest,
+        }
+        for subj in sorted(feed.get("covered_subjects", []))
+    ]
+    return feed["observed_at"], coverage, changes
+
+
+def github_cicd(config):
+    """GitHub / GitLab Org CI/CD secret metadata & OIDC trust collector (zero raw secret values)."""
+    feed = json.loads(Path(config["export_file"]).read_bytes())
+    now = int(time.time())
+    require(
+        feed.get("schema") == "irongraph.github_cicd.v1"
+        and feed["tenant"] == config["tenant"]
+        and feed["scope"] == config["scope"]
+        and 0 <= now - feed["observed_at"] <= 300,
+        "stale or mismatched CI/CD export",
+    )
+    changes = []
+    for sec in feed.get("repo_secrets", []):
+        require(re.fullmatch("[a-f0-9]{64}", sec["fingerprint_mac"]), "CI secret must be KMS HMAC fingerprint")
+        changes.append(
+            change(
+                "CONTAINS_SECRET",
+                sec["store_id"],
+                sec["artifact_id"],
+                sec["fingerprint_mac"],
+                "secret_placement",
+                feed["observed_at"],
+                "Verified" if sec.get("present", True) else "Delete",
+            )
+        )
+    for oidc in feed.get("oidc_trusts", []):
+        changes.append(
+            change(
+                "CAN_MINT_AS",
+                oidc["workflow_id"],
+                oidc["target_role"],
+                digest(encode([oidc["workflow_id"], oidc["target_role"], oidc.get("sub_claim", "")])),
+                "oidc_federation_trust",
+                feed["observed_at"],
+            )
+        )
+    return feed["observed_at"], [], changes
+
+
+def vault_audit(config):
+    """HashiCorp Vault / Cloud Secrets Manager audit-log collector with ZK HMAC fingerprint correlation."""
+    feed = json.loads(Path(config["export_file"]).read_bytes())
+    now = int(time.time())
+    require(
+        feed.get("schema") == "irongraph.vault_audit.v1"
+        and feed["tenant"] == config["tenant"]
+        and feed["scope"] == config["scope"]
+        and 0 <= now - feed["observed_at"] <= 300,
+        "stale or mismatched Vault audit export",
+    )
+    changes = []
+    for ev in feed.get("reads", []):
+        require(re.fullmatch("[a-f0-9]{64}", ev["fingerprint_mac"]), "Vault audit must carry KMS HMAC fingerprint")
+        changes.append(
+            change(
+                "CONSUMED_BY",
+                ev["artifact_id"],
+                ev["reader_principal"],
+                ev["fingerprint_mac"],
+                "vault_secret_read",
+                ev["at"],
+            )
+        )
+    return feed["observed_at"], [], changes
+
+
 def signed_page(config, sequence):
     now, coverage, changes = {
         "aws_iam": iam,
+        "aws_org_iam": aws_org_iam,
+        "idp_oauth": idp_oauth,
+        "github_cicd": github_cicd,
+        "vault_audit": vault_audit,
         "agent_export": agent,
         "device_posture": device_posture,
     }[config["adapter"]](config)

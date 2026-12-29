@@ -108,6 +108,10 @@ pub struct V3TriageRecord {
     pub v14_passed: bool,
     pub calibrator_score_bp: u64,
     pub calibrator_ci_width_bp: u64,
+    #[serde(default)]
+    pub raw_pooled_log_odds: f64,
+    #[serde(default)]
+    pub calibration_regime: String,
     pub cedar_decisions: Vec<Value>,
     pub shadow_only: bool,
     pub dispatched: bool,
@@ -430,6 +434,9 @@ impl Journal {
             "unobserved context"
         );
         let stream_faults_present = !stream_faults(&self.conn)?.is_empty();
+        let calibrator = self.load_v3_calibrator()?;
+        let partition = req.context.as_deref().unwrap_or("default");
+        let (partition_actions_5m, global_actions_5m) = self.count_v3_velocity_5m(partition, at)?;
         Ok(TriageSnapshot {
             trust: self.trust.clone(),
             registry: self.registry.clone(),
@@ -437,6 +444,9 @@ impl Journal {
             at,
             context: req.context.clone(),
             stream_faults_present,
+            calibrator,
+            partition_actions_5m,
+            global_actions_5m,
         })
     }
 }
@@ -450,6 +460,9 @@ pub struct TriageSnapshot {
     pub at: i64,
     pub context: Option<String>,
     pub stream_faults_present: bool,
+    pub calibrator: irongraph_calibrator::HierarchicalBayesianCalibrator,
+    pub partition_actions_5m: i64,
+    pub global_actions_5m: i64,
 }
 
 /// Run the full v3.2 SGLang OODA loop + 4 Hybrid MCP Tools + External Calibration +
@@ -680,17 +693,43 @@ pub async fn execute_v3_ooda(
         }
     };
 
-    // External conservative calibration (never LLM self-confidence)
-    let (calibrator_score_bp, calibrator_ci_width_bp) = if fallback_triggered {
-        (5000u64, 4000u64)
-    } else if triage_class == "TRUE_POSITIVE" && graph.faults.is_empty() {
-        let bonus = if !invoked_tools.is_empty() { 200 } else { 0 };
-        ((9400 + bonus).min(9800), 500)
-    } else if triage_class == "BENIGN_POSITIVE" && graph.faults.is_empty() {
-        (9550, 600)
-    } else {
-        (7000, 1500)
+    // Live External Hierarchical Bayesian / Isotonic Calibrator (`irongraph-calibrator`, never LLM self-confidence!)
+    let det_key = match req.detector.to_uppercase().as_str() {
+        d if d.starts_with("D1") => "D1_PATH_CREATION",
+        d if d.starts_with("D2") => "D2_PATH_TRAVERSAL",
+        d if d.starts_with("D3") => "D3_PATH_PRECONDITION",
+        d if d.starts_with("D4") => "D4_INGESTION_INTEGRITY",
+        _ => "ROUTINE_LEAF",
     };
+    let raw_log_odds: f64 = if fallback_triggered || triage_class == "INDETERMINATE" {
+        -2.5
+    } else {
+        let mut s = 1.6_f64;
+        if v13_passed {
+            s += 0.9;
+        } else {
+            s -= 2.2;
+        }
+        if v14_passed {
+            s += 0.7;
+        } else {
+            s -= 2.0;
+        }
+        if !invoked_tools.is_empty() {
+            s += 0.55;
+        }
+        if graph.faults.is_empty() {
+            s += 0.65;
+        } else {
+            s -= 2.5;
+        }
+        s += (decisive_canonical.len().min(4) as f64) * 0.25;
+        s.clamp(-6.0, 6.0)
+    };
+    let cal_res = snap.calibrator.score_log_odds(det_key, raw_log_odds);
+    let calibrator_score_bp = cal_res.calibrator_score_bp;
+    let calibrator_ci_width_bp = cal_res.calibrator_ci_width_bp;
+    let calibration_regime = format!("{:?}", cal_res.regime);
 
     // Authoritative Cedar v4.1 shadow evaluation (dispatched is ALWAYS false)
     let pdp = HybridPdp::load()?;
@@ -743,9 +782,9 @@ pub async fn execute_v3_ooda(
             "model_triage_class_tp": triage_class == "TRUE_POSITIVE",
             "calibrator_score_bp": calibrator_score_bp,
             "calibrator_ci_width_bp": calibrator_ci_width_bp,
-            "partition_actions_5m": 0,
+            "partition_actions_5m": snap.partition_actions_5m,
             "partition_action_budget_5m": trust.review.as_ref().map(|r| r.per_partition).unwrap_or(0),
-            "global_actions_5m": 0,
+            "global_actions_5m": snap.global_actions_5m,
             "global_action_ceiling_5m": trust.review.as_ref().map(|r| r.global).unwrap_or(0),
             "trigger_d1": det.starts_with("D1"),
             "trigger_d6a": det == "D6A",
@@ -804,6 +843,8 @@ pub async fn execute_v3_ooda(
         v14_passed,
         calibrator_score_bp,
         calibrator_ci_width_bp,
+        raw_pooled_log_odds: cal_res.raw_pooled_log_odds,
+        calibration_regime,
         cedar_decisions,
         shadow_only: true,
         dispatched: false,
@@ -931,6 +972,8 @@ fn format_v3_case_connector(connector: SocSoarConnectorKind, case: &Value) -> Va
         v14_passed: true,
         calibrator_score_bp: 0,
         calibrator_ci_width_bp: 10000,
+        raw_pooled_log_odds: 0.0,
+        calibration_regime: "Regime1HierarchicalBayesian".into(),
         cedar_decisions: vec![],
         shadow_only: true,
         dispatched: false,
