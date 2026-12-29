@@ -124,17 +124,30 @@ spec:
     metadata:
       labels:
         app: irongraph-server
+        app.kubernetes.io/part-of: irongraph-gatehouse-pep
         spiffe.io/workload: irongraph-server
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       volumes:
         - name: tenant-access
           secret:
             secretName: irongraph-access
+        - name: spiffe-svid
+          csi:
+            driver: "csi.spiffe.io"
+            readOnly: true
       containers:
         - name: irongraph-server
           volumeMounts:
             - name: tenant-access
               mountPath: /run/irongraph
+              readOnly: true
+            - name: spiffe-svid
+              mountPath: /run/spire/certs
               readOnly: true
           image: ghcr.io/irongraph/irongraph-server:v2.1.0
           args: ["serve"]
@@ -148,7 +161,7 @@ spec:
             - name: SGLANG_SUMMARIZER_URL
               value: "http://secgraph-summarizer-sglang.irongraph-t0.svc:30001"
             - name: SGLANG_VERDICT_MODEL
-              value: "inkling-2-mini-secgraph-v2.1"
+              value: "inkling-2-mini-secgraph-v3.0"
             - name: SPIFFE_IDENTITY_PEM
               value: "/run/spire/certs/svid_and_key.pem"
             - name: SPIFFE_CA_BUNDLE
@@ -162,3 +175,16 @@ spec:
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: irongraph-server
+  namespace: irongraph-t0
+spec:
+  selector:
+    app: irongraph-server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

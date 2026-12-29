@@ -1,5 +1,6 @@
-# Envoy Policy Enforcement Point (PEP) for Bounded Read-Only MCP Tool Runtime (§3.3)
-# Enforces SPIFFE X.509-SVID mTLS, zero arbitrary Cypher, and strict per-session rate limits.
+# Envoy Policy Enforcement Point (PEP) for Bounded MCP Tool Runtime & Gatehouse v2 Inline PEP (§7.3)
+# Enforces SPIFFE X.509-SVID / MDM-TPM mTLS, fail-closed ext_authz to Gatehouse v2,
+# dedicated Txn-Token transport, zero arbitrary Cypher, and strict per-session rate limits.
 static_resources:
   listeners:
     - name: mcp_pep_listener
@@ -19,7 +20,9 @@ static_resources:
                   trusted_ca: { filename: "/run/spire/certs/bundle.pem" }
                   match_typed_subject_alt_names:
                     - san_type: URI
-                      matcher: { exact: "spiffe://enterprise.internal/ns/irongraph-t0/sa/irongraph-server" }
+                      matcher: { prefix: "spiffe://enterprise.internal/ns/" }
+                    - san_type: URI
+                      matcher: { prefix: "urn:irongraph:device:" }
           filters:
             - name: envoy.filters.network.http_connection_manager
               typed_config:
@@ -36,6 +39,20 @@ static_resources:
                             cluster: irongraph_mcp_backend
                             timeout: 2.0s
                 http_filters:
+                  - name: envoy.filters.http.ext_authz
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                      transport_api_version: V3
+                      failure_mode_allow: false
+                      with_request_body:
+                        max_request_bytes: 65536
+                        allow_partial_message: false
+                        pack_as_bytes: true
+                      grpc_service:
+                        envoy_grpc:
+                          cluster_name: irongraph_gatehouse_pep
+                        timeout: 0.5s
+                      include_peer_certificate: true
                   - name: envoy.filters.http.local_ratelimit
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
@@ -48,6 +65,21 @@ static_resources:
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
   clusters:
+    - name: irongraph_gatehouse_pep
+      connect_timeout: 0.25s
+      type: STRICT_DNS
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      load_assignment:
+        cluster_name: irongraph_gatehouse_pep
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: irongraph-gatehouse-pep.irongraph-t0.svc.cluster.local, port_value: 9001 }
     - name: irongraph_mcp_backend
       connect_timeout: 0.5s
       type: STRICT_DNS
@@ -57,4 +89,4 @@ static_resources:
           - lb_endpoints:
               - endpoint:
                   address:
-                    socket_address: { address: irongraph-server, port_value: 8080 }
+                    socket_address: { address: irongraph-server.irongraph-t0.svc.cluster.local, port_value: 8080 }

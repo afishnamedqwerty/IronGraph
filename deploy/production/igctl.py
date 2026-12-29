@@ -104,13 +104,19 @@ def doctor(root):
         subprocess.run(command(root, "status"), check=True, stdout=subprocess.DEVNULL)
 
 
+ROLE_GROUPS = {"ingest": "collectors", "analyst": "soc-tier1", "admin": "secops-admin"}
+
+
 def generate_access(config, tenant):
     principals = {}
+    groups = {}
     for role in ROLES:
         raw = secrets.token_urlsafe(48)
         write(config / (role + ".token"), raw)
-        principals[hashlib.sha256(raw.encode()).hexdigest()] = role
-    write(config / "access.json", json.dumps({"tenant": tenant, "principals": principals}))
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        principals[digest] = role
+        groups[digest] = ROLE_GROUPS[role]
+    write(config / "access.json", json.dumps({"tenant": tenant, "principals": principals, "groups": groups}, indent=2))
 
 
 def install(args, root):

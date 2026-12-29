@@ -1,0 +1,120 @@
+# IronGraph v4 Layer 1 Agent Encapsulation Blueprint:
+# - SPIRE ClusterSPIFFEID enrollment (15m X.509-SVID, 5m JWT-SVID)
+# - Mandatory NetworkPolicy blocking IMDS (169.254.169.254/32) and direct SaaS/Internet egress
+# - Reference hardened M3 agent pod with zero ambient K8s SA tokens or cloud/SaaS secrets
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agents-prod
+  labels:
+    irongraph.io/encapsulation-tier: "m3"
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: irongraph-agent-workloads
+spec:
+  spiffeIDTemplate: "spiffe://enterprise.internal/ns/{{ .PodMeta.Namespace }}/sa/{{ .PodSpec.ServiceAccountName }}"
+  podSelector:
+    matchLabels:
+      irongraph.io/encapsulation: "m3"
+  ttl: "15m"
+  jwtTVIDTTL: "5m"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-mandatory-mcp-pep-egress
+  namespace: agents-prod
+spec:
+  podSelector:
+    matchLabels:
+      irongraph.io/encapsulation: "m3"
+  policyTypes:
+    - Egress
+  egress:
+    # 1. CoreDNS only
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. Central Envoy MCP PEP + Central Transaction Token STS in irongraph-t0 ONLY
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: irongraph-t0
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: irongraph-gatehouse-pep
+      ports:
+        - protocol: TCP
+          port: 8443
+    # IMDS (169.254.169.254/32) and direct 0.0.0.0/0 egress are implicitly DENIED.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: secops-triage-agent
+  namespace: agents-prod
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: triage-agent
+  namespace: agents-prod
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: triage-agent
+  template:
+    metadata:
+      labels:
+        app: triage-agent
+        irongraph.io/encapsulation: "m3"
+        irongraph.io/agent-class: "secops-triage"
+    spec:
+      serviceAccountName: secops-triage-agent
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: registry.internal/agents/triage:v4
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            # Route strictly through Central Envoy MCP PEP & Central STS (zero ambient secrets)
+            - name: MCP_GATEWAY_URL
+              value: "https://mcp-pep.irongraph-t0.svc.cluster.local:8443/mcp/v1/tools/"
+            - name: STS_EXCHANGE_URL
+              value: "https://sts.irongraph-t0.svc.cluster.local:8443/oauth2/token"
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: "unix:///run/spire/sockets/agent.sock"
+          volumeMounts:
+            - name: spiffe-workload-api
+              mountPath: /run/spire/sockets
+              readOnly: true
+            - name: spiffe-svid-certs
+              mountPath: /run/spire/certs
+              readOnly: true
+      volumes:
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+        - name: spiffe-svid-certs
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true

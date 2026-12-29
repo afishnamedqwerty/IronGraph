@@ -270,7 +270,7 @@ openssl genpkey -algorithm ED25519 -out /secure-bootstrap/keys/sts-txn-issuer.pe
   "expected": {
     "iam-billing": {
       "scope": "account-123456789012",
-      "family": "CloudIam",
+      "family": "cloud_iam",
       "required": {
         "AUTHENTICATES_AS": ["billing-reader"],
         "CAN_ASSUME_ROLE": ["billing-reader"]
@@ -278,11 +278,29 @@ openssl genpkey -algorithm ED25519 -out /secure-bootstrap/keys/sts-txn-issuer.pe
       "verified_since": 1767225600,
       "review_expires": 1798761600,
       "conformance_digest": "<64-hex-sha256-of-externally-reviewed-conformance-pack>"
+    },
+    "okta-idp": {
+      "scope": "okta-prod",
+      "family": "idp",
+      "required": {
+        "MEMBER_OF": ["laptop-tpm-alice"]
+      },
+      "verified_since": 1767225600,
+      "review_expires": 1798761600,
+      "conformance_digest": "<64-hex-sha256-of-externally-reviewed-conformance-pack>"
     }
   },
   "nodes": {
+    "tier0-kms-admin": {
+      "role": "Role",
+      "tier0": true,
+      "environment": "prod",
+      "vault": false,
+      "registered": true,
+      "terminated": false
+    },
     "agent-runtime-prod": {
-      "role": "AgentRuntime",
+      "role": "Runtime",
       "tier0": false,
       "environment": "prod",
       "vault": false,
@@ -303,10 +321,10 @@ openssl genpkey -algorithm ED25519 -out /secure-bootstrap/keys/sts-txn-issuer.pe
     }
   },
   "review": {
-    "approvers": {
-      "secops-lead-1": [/* 32-byte Ed25519 pubkey array */],
-      "secops-lead-2": [/* 32-byte Ed25519 pubkey array */]
-    },
+    "approvers": [
+      [/* 32-byte Ed25519 pubkey array — secops-lead-1 */],
+      [/* 32-byte Ed25519 pubkey array — secops-lead-2 */]
+    ],
     "provider": [/* 32-byte independent provider verifier pubkey */],
     "workload": [/* 32-byte independent workload runner pubkey */],
     "per_partition": 5,
@@ -353,7 +371,19 @@ PY
 | `analyst` | `POST /v3/explain`, `POST /v3/preflight`, `POST /v3/gatehouse/delta`, `GET /v3/cases`, `GET /v3/dark-identities`, `GET /v3/maturity`, `GET /v3/ledger`, `POST /v3/connectors/format`, `GET /v3/live`, `GET /v3/ready`, `GET /v3/metrics` | `GET /health`, `GET /ready`, `POST /v1/graph/speculative-gate`, `POST /v1/detectors/d4/audit`, `POST /v1/detectors/d5/snapshot`, `GET /v1/cedar/verify`, `GET /v1/remediations`, `GET /v1/ledger/worm`, `POST /v1/connectors/format`, `/mcp/v1/tools/*` |
 | `admin` | All above + `POST /v3/triage` | All above + `POST /v1/triage/situation`, `POST /v1/feedback/submit`, `POST /v1/feedback/confirm`, `POST /v1/calibrator/refit`, `POST /v1/cedar/rollout-mode` |
 
-### 3.4 Package, Sign & Install the Production Release (`igctl.py`)
+### 3.4 Zero-Touch Enterprise Onboarding (`onboard.sh`) or Manual `igctl.py`
+
+For seamless single-command enterprise onboarding (generating all 12 separated offline Ed25519 keys, conformance packs, schema-verified `trust.json`, signed release bundle, verified install, and systemd validation without putting any private signing keys into `/srv/irongraph`):
+
+```bash
+bash deploy/production/onboard.sh \
+  --tenant prod-acme \
+  --prefix /srv/irongraph \
+  --bootstrap-dir /secure-bootstrap/prod-acme \
+  --aws-account 123456789012
+```
+
+Or execute each packaging and installation step manually with `igctl.py`:
 
 ```bash
 # 1. Package release binaries, contracts, and helper scripts with Ed25519 signature
@@ -1131,10 +1161,13 @@ Track live tenant maturity continuously on `GET /v3/maturity`, `GET /v3/dark-ide
 | Resource | Location |
 |---|---|
 | Core README & quickstart | [README.md](README.md) |
-| Original deployment spec & production runbooks | [DEPLOY.md](DEPLOY.md), [docs/production.md](docs/production.md), [docs/operations.md](docs/operations.md), [docs/hybrid.md](docs/hybrid.md) |
-| v4 architecture & frontier amendments | [IronGraph_v4_spec.md](IronGraph_v4_spec.md), [comments.md](comments.md) |
+| Brownfield discovery & ZK fingerprinting guide | [brownfield.md](brownfield.md) |
+| Integrity-bound two-stage identity graph guide | [identity_graph.md](identity_graph.md) |
+| Automated agent & device identity federation | [auto_identity_federation.md](auto_identity_federation.md), [deploy/encapsulation/onboard_agent.sh](deploy/encapsulation/onboard_agent.sh) |
+| WORLDSIM, SGLang OODA reasoning & Cedar SOAR guide | [graph_IR_OODA_reasoning.md](graph_IR_OODA_reasoning.md) |
+| v4 architecture specification | [docs/IronGraph_v4_spec.md](docs/IronGraph_v4_spec.md) |
 | Cedar v4.1 (11 actions) & Frontier Ensemble (8 invariants) | [track_a_v4.1.cedar](contracts/policies/track_a_v4.1.cedar), [gatehouse_ensemble_v4.cedar](contracts/policies/gatehouse_ensemble_v4.cedar) |
 | Gatehouse v2 gateway & inline PEP receiver | [gatehouse/src/gateway.rs](gatehouse/src/gateway.rs), [gatehouse/src/lib.rs](gatehouse/src/lib.rs), [gatehouse/src/bin/ig-receiver.rs](gatehouse/src/bin/ig-receiver.rs) |
 | ESR v3 semantic registry & manifests | [esr_semantic.v3.yaml](contracts/tier1/esr_semantic.v3.yaml), [manifest.yaml](contracts/manifest.yaml), [collector_models.yaml](contracts/collector_models.yaml) |
-| Deployment blueprints | [deploy/production/](deploy/production/), [deploy/k8s/irongraph-t0-isolation.yaml](deploy/k8s/irongraph-t0-isolation.yaml), [deploy/envoy/mcp-pep.yaml](deploy/envoy/mcp-pep.yaml), [deploy/vector/ocsf-normalizer.toml](deploy/vector/ocsf-normalizer.toml), [deploy/sglang/](deploy/sglang/) |
+| Enterprise onboarding & deployment blueprints | [deploy/production/onboard.sh](deploy/production/onboard.sh), [deploy/production/bootstrap_tenant.py](deploy/production/bootstrap_tenant.py), [deploy/production/igctl.py](deploy/production/igctl.py), [deploy/k8s/irongraph-t0-isolation.yaml](deploy/k8s/irongraph-t0-isolation.yaml), [deploy/k8s/agent-m3-encapsulation.yaml](deploy/k8s/agent-m3-encapsulation.yaml), [deploy/envoy/mcp-pep.yaml](deploy/envoy/mcp-pep.yaml), [deploy/vector/ocsf-normalizer.toml](deploy/vector/ocsf-normalizer.toml), [deploy/sglang/](deploy/sglang/) |
 | Full local verification suite | [tests/verify_production.sh](tests/verify_production.sh), [tests/verify_hybrid.sh](tests/verify_hybrid.sh), [tests/hybrid_cli.sh](tests/hybrid_cli.sh) |

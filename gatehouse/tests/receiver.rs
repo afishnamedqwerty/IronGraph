@@ -1327,3 +1327,168 @@ fn gatehouse_v2_path_b_id_jag_rfc7523_path_d_m1_broker_and_depth_simplex_ratchet
     assert!(!ratchet.locked);
     assert_eq!(ratchet.peak_anomaly_bp, 0);
 }
+
+#[test]
+fn layer1_spire_container_svid_and_device_tpm_dpop_encapsulation_verification() {
+    let [svid_key, tpm_key, stolen_host_key] =
+        [51, 52, 53].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+    let mut ledger = LinearizableMemoryNonceLedger::default();
+    let token_bytes = b"txn-token-canonical-bytes-001";
+    let now = 3000;
+
+    // 1. Track A: Kubernetes SPIRE SVID container passes -> C2 / M3
+    let svid = SpireSvidAttestation {
+        spiffe_id: "spiffe://enterprise.internal/ns/agents-prod/sa/secops-triage-agent".into(),
+        trust_domain: "enterprise.internal".into(),
+        namespace: "agents-prod".into(),
+        service_account: "secops-triage-agent".into(),
+        svid_sender_key: public(&svid_key),
+        x509_svid_ttl_s: 900,
+        jwt_svid_ttl_s: 300,
+        issued_at: now - 60,
+        expires_at: now + 840,
+        automount_sa_token: false,
+        imds_blocked: true,
+        ambient_secrets_detected: false,
+    };
+    let ok_svid = verify_layer1_encapsulation(
+        &Layer1Attestation::SpireContainerSvid(svid.clone()),
+        "prod-acme",
+        "enterprise.internal",
+        "POST",
+        "https://mcp-pep.irongraph-t0.svc.cluster.local:8443/mcp/v1/tools/query",
+        token_bytes,
+        now,
+        &mut ledger,
+    )
+    .unwrap();
+    assert_eq!(ok_svid.derived_credential_class, "C2");
+    assert_eq!(ok_svid.derived_mediation_class, "M3");
+    assert_eq!(ok_svid.authenticated_sender, public(&svid_key));
+
+    // Rejects container with IMDS unblocked or ambient secret env detected or >900s SVID TTL
+    let mut bad_imds = svid.clone();
+    bad_imds.imds_blocked = false;
+    assert!(verify_layer1_encapsulation(
+        &Layer1Attestation::SpireContainerSvid(bad_imds),
+        "prod-acme",
+        "enterprise.internal",
+        "POST",
+        "https://mcp-pep.irongraph-t0.svc.cluster.local:8443/mcp/v1/tools/query",
+        token_bytes,
+        now,
+        &mut ledger,
+    )
+    .is_err());
+
+    let mut bad_ambient = svid.clone();
+    bad_ambient.ambient_secrets_detected = true;
+    assert!(verify_layer1_encapsulation(
+        &Layer1Attestation::SpireContainerSvid(bad_ambient),
+        "prod-acme",
+        "enterprise.internal",
+        "POST",
+        "https://mcp-pep.irongraph-t0.svc.cluster.local:8443/mcp/v1/tools/query",
+        token_bytes,
+        now,
+        &mut ledger,
+    )
+    .is_err());
+
+    // 2. Track B: On-Device OS Instance (MDM + TPM 2.0 + RFC 9449 DPoP) -> C3 / M3
+    let dpop = SignedDpopProof::sign(
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        [77; 32],
+        now,
+        &tpm_key,
+    )
+    .unwrap();
+    let dev = DeviceTpmAttestation {
+        device_uri: "urn:irongraph:device:550e8400-e29b-41d4-a716-446655440000".into(),
+        hardware_backend: "TPM2.0".into(),
+        hardware_sender_key: public(&tpm_key),
+        hardware_key_non_exportable: true,
+        mdm_compliant: true,
+        cert_issued_at: now - 3600,
+        cert_expires_at: now + 86400,
+        ambient_secrets_detected: false,
+        dpop_proof: dpop,
+    };
+    let ok_dev = verify_layer1_encapsulation(
+        &Layer1Attestation::DeviceTpmDpop(dev.clone()),
+        "prod-acme",
+        "enterprise.internal",
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        now,
+        &mut ledger,
+    )
+    .unwrap();
+    assert_eq!(ok_dev.derived_credential_class, "C3");
+    assert_eq!(ok_dev.derived_mediation_class, "M3");
+    assert_eq!(ok_dev.authenticated_sender, public(&tpm_key));
+
+    // Replaying the exact same DPoP jti is rejected by the linearizable nonce ledger!
+    assert!(verify_layer1_encapsulation(
+        &Layer1Attestation::DeviceTpmDpop(dev.clone()),
+        "prod-acme",
+        "enterprise.internal",
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        now,
+        &mut ledger,
+    )
+    .is_err());
+
+    // Token copied to another machine (signed by stolen_host_key instead of registered tpm_key) fails!
+    let forged_dpop = SignedDpopProof::sign(
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        [78; 32],
+        now,
+        &stolen_host_key,
+    )
+    .unwrap();
+    let mut stolen_dev = dev.clone();
+    stolen_dev.dpop_proof = forged_dpop;
+    assert!(verify_layer1_encapsulation(
+        &Layer1Attestation::DeviceTpmDpop(stolen_dev),
+        "prod-acme",
+        "enterprise.internal",
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        now,
+        &mut ledger,
+    )
+    .is_err());
+
+    // Software-exportable key or non-compliant MDM posture fails closed!
+    let mut exportable = dev;
+    exportable.hardware_key_non_exportable = false;
+    exportable.dpop_proof = SignedDpopProof::sign(
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        [79; 32],
+        now,
+        &tpm_key,
+    )
+    .unwrap();
+    assert!(verify_layer1_encapsulation(
+        &Layer1Attestation::DeviceTpmDpop(exportable),
+        "prod-acme",
+        "enterprise.internal",
+        "POST",
+        "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
+        token_bytes,
+        now,
+        &mut ledger,
+    )
+    .is_err());
+}

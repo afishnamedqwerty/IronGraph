@@ -202,8 +202,51 @@ def agent(config):
     return feed["observed_at"], [], changes
 
 
+def device_posture(config):
+    """Ingest MDM/TPM 2.0 / Secure Enclave device posture into signed IronGraph lineage pages.
+    Binds each hardware DPoP key thumbprint (`dpop_jkt_sha256`) to its device runtime & class."""
+    feed = json.loads(Path(config["export_file"]).read_bytes())
+    now = int(time.time())
+    require(
+        feed.get("schema") == "irongraph.device_posture_export.v1"
+        and feed["scope"] == config["scope"]
+        and feed["tenant"] == config["tenant"]
+        and 0 <= now - feed["observed_at"] <= 300,
+        "stale or mismatched device posture export",
+    )
+    changes = []
+    for dev in feed["devices"]:
+        require(
+            dev["device_uri"].startswith("urn:irongraph:device:")
+            and re.fullmatch("[a-f0-9]{64}", dev["dpop_jkt_sha256"])
+            and dev["cert_valid_from"] <= now < dev["cert_valid_until"],
+            "invalid device certificate or DPoP thumbprint",
+        )
+        require(
+            dev.get("mdm_compliant") is True and dev.get("hardware_key_non_exportable") is True,
+            "device fails MDM compliance or hardware non-exportable key gate",
+        )
+        changes.append(
+            change(
+                "INSTANTIATES_CLASS",
+                dev["node_id"],
+                dev["agent_class"],
+                dev["dpop_jkt_sha256"],
+                "attested_hardware_device",
+                feed["observed_at"],
+                expiry=min(feed["observed_at"] + 900, dev["cert_valid_until"]),
+            )
+        )
+    require(changes and len({c["from"] for c in changes}) == len(changes), "ambiguous device posture export")
+    return feed["observed_at"], [], changes
+
+
 def signed_page(config, sequence):
-    now, coverage, changes = {"aws_iam": iam, "agent_export": agent}[config["adapter"]](config)
+    now, coverage, changes = {
+        "aws_iam": iam,
+        "agent_export": agent,
+        "device_posture": device_posture,
+    }[config["adapter"]](config)
     page = {"tenant": config["tenant"], "producer": config["producer"], "scope": config["scope"],
             "sequence": sequence, "event": digest(encode([sequence, changes])), "observed_at": now,
             "coverage": coverage, "changes": changes}

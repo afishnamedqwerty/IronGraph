@@ -119,9 +119,11 @@ async fn main() -> anyhow::Result<()> {
         Commands::VerifyHybrid => {
             let pdp = irongraph_cedar::hybrid::HybridPdp::load()?;
             pdp.verify_policy_assurance()?;
+            let frontier = irongraph_cedar::hybrid::FrontierEnsemblePdp::load()?;
+            frontier.verify_policy_assurance()?;
             let registry = irongraph_esr::Registry::compile(&contracts)?;
             println!(
-                "Verified {} ESR kinds, digest {}, Cedar v4.1 strict validation and 11-action assurance passed",
+                "Verified {} ESR kinds, digest {}, Cedar v4.1 (11 actions) and Frontier Ensemble (8 invariants) assurance passed",
                 registry.kinds().count(),
                 registry.digest
             );

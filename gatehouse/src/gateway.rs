@@ -19,6 +19,11 @@ pub const WIMSE_DRAFT: &str = "draft-ietf-wimse-arch-08";
 pub const AUTHZEN_SPEC: &str = "openid-authzen-1.0-final";
 pub const CAEP_SPEC: &str = "openid-caep-1.0-final";
 pub const MCP_AUTHZ_SPEC: &str = "mcp-authorization-2026-07-28";
+pub const DPOP_SPEC: &str = "rfc-9449-dpop";
+pub const DPOP_TYP: &str = "dpop+jwt";
+pub const SPIRE_MAX_X509_TTL_S: i64 = 900;
+pub const SPIRE_MAX_JWT_TTL_S: i64 = 300;
+pub const DPOP_MAX_SKEW_S: i64 = 60;
 
 /// 1. IETF Transaction Token (`draft-ietf-oauth-transaction-tokens-11`):
 ///    Carries subject, purpose, requesting workload, audience, graph revision, and intersected scopes.
@@ -1455,6 +1460,252 @@ impl GatewayReplica {
                 reason: "M3_READ_ONLY_PERMIT".into(),
                 graph_delta_checked: false,
             },
+        }
+    }
+}
+
+/// 9. Layer 1 Identity Federation Verifiers:
+///    - Track A: Kubernetes Container SPIRE X.509/JWT-SVID + CSI Driver (`C2`/`M3`)
+///    - Track B: On-Device OS Instance MDM + TPM 2.0 / Secure Enclave + RFC 9449 DPoP (`C3`/`M3`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DpopProof {
+    pub spec: String,
+    pub typ: String,
+    pub htm: String,
+    pub htu: String,
+    pub iat: i64,
+    pub jti: Key,
+    /// SHA-256 hash of the bound access or transaction token (`ath`).
+    pub ath: Key,
+    /// SHA-256 thumbprint of the non-exportable hardware Ed25519 public key (`jkt`).
+    pub jkt: Key,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedDpopProof {
+    pub proof: DpopProof,
+    pub signature: Vec<u8>,
+}
+
+impl SignedDpopProof {
+    pub fn sign(
+        htm: &str,
+        htu: &str,
+        bound_token_bytes: &[u8],
+        jti: Key,
+        now: i64,
+        hardware_key: &Ed25519KeyPair,
+    ) -> Result<Self> {
+        ensure!(
+            !htm.trim().is_empty()
+                && htu.starts_with("https://")
+                && !bound_token_bytes.is_empty()
+                && jti != [0; 32],
+            "invalid RFC 9449 DPoP proof parameters"
+        );
+        let pub_bytes = hardware_key.public_key().as_ref();
+        let proof = DpopProof {
+            spec: DPOP_SPEC.to_string(),
+            typ: DPOP_TYP.to_string(),
+            htm: htm.to_ascii_uppercase(),
+            htu: htu.to_string(),
+            iat: now,
+            jti,
+            ath: Sha256::digest(bound_token_bytes).into(),
+            jkt: Sha256::digest(pub_bytes).into(),
+        };
+        let bytes = serde_json::to_vec(&("gatehouse.dpop.v1", &proof))?;
+        let signature = hardware_key.sign(&bytes).as_ref().to_vec();
+        Ok(Self { proof, signature })
+    }
+
+    pub fn verify(
+        &self,
+        expected_htm: &str,
+        expected_htu: &str,
+        bound_token_bytes: &[u8],
+        now: i64,
+        hardware_pub_key: &Key,
+    ) -> Result<()> {
+        let p = &self.proof;
+        ensure!(
+            p.spec == DPOP_SPEC && p.typ == DPOP_TYP,
+            "invalid DPoP spec or typ header"
+        );
+        ensure!(
+            p.htm == expected_htm.to_ascii_uppercase() && p.htu == expected_htu,
+            "DPoP htm/htu request binding mismatch"
+        );
+        ensure!(
+            (now - p.iat).abs() <= DPOP_MAX_SKEW_S && p.jti != [0; 32],
+            "DPoP proof expired or outside 60s freshness window"
+        );
+        let expected_ath: Key = Sha256::digest(bound_token_bytes).into();
+        let expected_jkt: Key = Sha256::digest(hardware_pub_key).into();
+        ensure!(
+            p.ath == expected_ath && p.jkt == expected_jkt,
+            "DPoP token hash (ath) or hardware key thumbprint (jkt) mismatch"
+        );
+        let bytes = serde_json::to_vec(&("gatehouse.dpop.v1", p))?;
+        UnparsedPublicKey::new(&ED25519, hardware_pub_key)
+            .verify(&bytes, &self.signature)
+            .map_err(|_| anyhow::anyhow!("invalid hardware DPoP signature"))
+    }
+}
+
+/// Track A: Kubernetes Container SPIRE SVID attestation extracted from mTLS peer cert & pod posture.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpireSvidAttestation {
+    pub spiffe_id: String,
+    pub trust_domain: String,
+    pub namespace: String,
+    pub service_account: String,
+    pub svid_sender_key: Key,
+    pub x509_svid_ttl_s: i64,
+    pub jwt_svid_ttl_s: i64,
+    pub issued_at: i64,
+    pub expires_at: i64,
+    pub automount_sa_token: bool,
+    pub imds_blocked: bool,
+    pub ambient_secrets_detected: bool,
+}
+
+/// Track B: On-Device OS Instance MDM + TPM 2.0 / Apple Secure Enclave + RFC 9449 DPoP attestation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeviceTpmAttestation {
+    pub device_uri: String,
+    pub hardware_backend: String, // e.g. "TPM2.0", "APPLE_SECURE_ENCLAVE", "WINDOWS_TPM_CNG"
+    pub hardware_sender_key: Key,
+    pub hardware_key_non_exportable: bool,
+    pub mdm_compliant: bool,
+    pub cert_issued_at: i64,
+    pub cert_expires_at: i64,
+    pub ambient_secrets_detected: bool,
+    pub dpop_proof: SignedDpopProof,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Layer1Attestation {
+    SpireContainerSvid(SpireSvidAttestation),
+    DeviceTpmDpop(DeviceTpmAttestation),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VerifiedLayer1Identity {
+    pub canonical_identity: String,
+    pub authenticated_sender: Key,
+    pub derived_credential_class: String,
+    pub derived_mediation_class: String,
+    pub transport_mode: String,
+}
+
+/// Deterministically verifies Layer 1 workload/device encapsulation for BOTH Kubernetes SPIRE SVID
+/// containers (`C2`/`M3`) and on-device OS TPM/Secure-Enclave + DPoP hosts (`C3`/`M3`), enforcing
+/// zero ambient secrets, bounded SVID TTLs, hardware key non-exportability, and DPoP replay protection.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_layer1_encapsulation(
+    attestation: &Layer1Attestation,
+    expected_tenant: &str,
+    expected_trust_domain: &str,
+    expected_htm: &str,
+    expected_htu: &str,
+    bound_token_bytes: &[u8],
+    now: i64,
+    nonce_ledger: &mut dyn crate::NonceLedger,
+) -> Result<VerifiedLayer1Identity> {
+    match attestation {
+        Layer1Attestation::SpireContainerSvid(s) => {
+            ensure!(
+                !s.ambient_secrets_detected,
+                "L1_VIOLATION: ambient static secrets detected in agent container"
+            );
+            ensure!(
+                !s.automount_sa_token && s.imds_blocked,
+                "L1_VIOLATION: container must disable automountServiceAccountToken and block IMDS"
+            );
+            ensure!(
+                s.trust_domain == expected_trust_domain
+                    && !s.namespace.trim().is_empty()
+                    && !s.service_account.trim().is_empty(),
+                "L1_VIOLATION: SPIFFE trust domain, namespace, or service account invalid"
+            );
+            let expected_uri = format!(
+                "spiffe://{}/ns/{}/sa/{}",
+                s.trust_domain, s.namespace, s.service_account
+            );
+            ensure!(
+                s.spiffe_id == expected_uri,
+                "L1_VIOLATION: SPIFFE URI does not match attested namespace/service account"
+            );
+            ensure!(
+                s.x509_svid_ttl_s > 0
+                    && s.x509_svid_ttl_s <= SPIRE_MAX_X509_TTL_S
+                    && s.jwt_svid_ttl_s > 0
+                    && s.jwt_svid_ttl_s <= SPIRE_MAX_JWT_TTL_S
+                    && s.issued_at <= now
+                    && now < s.expires_at
+                    && s.expires_at - s.issued_at <= SPIRE_MAX_X509_TTL_S,
+                "L1_VIOLATION: SPIRE SVID expired or exceeds bounded TTL ceiling"
+            );
+            ensure!(
+                s.svid_sender_key != [0; 32],
+                "L1_VIOLATION: empty SPIRE SVID sender public key"
+            );
+            Ok(VerifiedLayer1Identity {
+                canonical_identity: s.spiffe_id.clone(),
+                authenticated_sender: s.svid_sender_key,
+                derived_credential_class: "C2".to_string(),
+                derived_mediation_class: "M3".to_string(),
+                transport_mode: "SPIRE_X509_MTLS".to_string(),
+            })
+        }
+        Layer1Attestation::DeviceTpmDpop(d) => {
+            ensure!(
+                !d.ambient_secrets_detected,
+                "L1_VIOLATION: ambient static secrets detected on device runtime"
+            );
+            ensure!(
+                d.hardware_key_non_exportable && d.mdm_compliant,
+                "L1_VIOLATION: device requires MDM compliance and non-exportable TPM/Secure-Enclave key"
+            );
+            ensure!(
+                d.device_uri.starts_with("urn:irongraph:device:")
+                    && d.device_uri.len() > "urn:irongraph:device:".len(),
+                "L1_VIOLATION: invalid device certificate SAN URI"
+            );
+            ensure!(
+                matches!(
+                    d.hardware_backend.as_str(),
+                    "TPM2.0" | "APPLE_SECURE_ENCLAVE" | "WINDOWS_TPM_CNG"
+                ),
+                "L1_VIOLATION: unsupported hardware key backend '{}'",
+                d.hardware_backend
+            );
+            ensure!(
+                d.cert_issued_at <= now && now < d.cert_expires_at,
+                "L1_VIOLATION: device hardware certificate expired or not yet valid"
+            );
+            d.dpop_proof.verify(
+                expected_htm,
+                expected_htu,
+                bound_token_bytes,
+                now,
+                &d.hardware_sender_key,
+            )?;
+            nonce_ledger.try_consume(
+                expected_tenant,
+                "dpop",
+                d.dpop_proof.proof.jti,
+                d.dpop_proof.proof.iat + DPOP_MAX_SKEW_S,
+                now,
+            )?;
+            Ok(VerifiedLayer1Identity {
+                canonical_identity: d.device_uri.clone(),
+                authenticated_sender: d.hardware_sender_key,
+                derived_credential_class: "C3".to_string(),
+                derived_mediation_class: "M3".to_string(),
+                transport_mode: format!("DEVICE_MTLS_DPOP:{}", d.hardware_backend),
+            })
         }
     }
 }
