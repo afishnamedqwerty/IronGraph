@@ -18,6 +18,17 @@ use serde::{Deserialize, Serialize};
 /// Dual-admin-signed dynamic trust evolution appended directly to SQLite `trust_epochs`.
 /// Genesis `binding` remains pinned while day-2 node registrations, dark-identity promotions,
 /// new accounts, and collector key rotations execute live with zero offline journal replay.
+/// v5.1 Revision IV §4.4: Tiered `TRUST_EPOCH` Authorization Lanes.
+/// - `ClassA`: Governance / Policy / `Tier0ControlPlane` / Approver or Producer rotation -> STRICT dual-admin Ed25519 quorum.
+/// - `ClassB`: Automated Workload / Device Enrollment (non-Tier-0 Runtime/Host nodes ONLY) -> backed by verified SPIRE/MDM hardware attestation key.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TrustEpochClass {
+    #[default]
+    ClassA,
+    ClassB,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustEpochUpdate {
@@ -25,6 +36,8 @@ pub struct TrustEpochUpdate {
     pub epoch: i64,
     pub issued_at: i64,
     pub reason: String,
+    #[serde(default)]
+    pub class: TrustEpochClass,
     #[serde(default)]
     pub upsert_nodes: BTreeMap<String, Node>,
     #[serde(default)]
@@ -39,7 +52,8 @@ pub struct TrustEpochUpdate {
 #[serde(deny_unknown_fields)]
 pub struct SignedTrustEpoch {
     pub update: TrustEpochUpdate,
-    /// At least 2 distinct Ed25519 keys from `trust.review.approvers`.
+    /// Class A: >= 2 distinct Ed25519 keys from `trust.review.approvers`.
+    /// Class B: >= 1 verified automated workload/MDM attestation key (`trust.review.workload`), strictly non-Tier-0 nodes only.
     pub approvals: Vec<([u8; 32], Vec<u8>)>,
 }
 
@@ -73,6 +87,24 @@ impl SignedTrustEpoch {
         })
     }
 
+    /// Sign a Class B automated SPIRE/MDM workload enrollment epoch (strictly non-Tier-0 nodes only).
+    pub fn sign_class_b_automated(
+        mut update: TrustEpochUpdate,
+        attestation_ca_key: &Ed25519KeyPair,
+    ) -> Result<Self> {
+        update.class = TrustEpochClass::ClassB;
+        let msg = serde_json::to_vec(&("irongraph.trust_epoch.v1", &update))?;
+        let key_bytes: [u8; 32] = attestation_ca_key
+            .public_key()
+            .as_ref()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("invalid Ed25519 key"))?;
+        Ok(Self {
+            update,
+            approvals: vec![(key_bytes, attestation_ca_key.sign(&msg).as_ref().to_vec())],
+        })
+    }
+
     pub fn verify(&self, trust: &Trust) -> Result<()> {
         ensure!(
             self.update.tenant == trust.tenant
@@ -85,20 +117,49 @@ impl SignedTrustEpoch {
             .as_ref()
             .context("trust.review.approvers required for dynamic trust epochs")?;
         let msg = serde_json::to_vec(&("irongraph.trust_epoch.v1", &self.update))?;
-        let mut valid_keys = BTreeSet::new();
-        for (k, sig) in &self.approvals {
-            if review.approvers.contains(k)
-                && UnparsedPublicKey::new(&ED25519, k)
-                    .verify(&msg, sig)
-                    .is_ok()
-            {
-                valid_keys.insert(*k);
+        match self.update.class {
+            TrustEpochClass::ClassA => {
+                let mut valid_keys = BTreeSet::new();
+                for (k, sig) in &self.approvals {
+                    if review.approvers.contains(k)
+                        && UnparsedPublicKey::new(&ED25519, k)
+                            .verify(&msg, sig)
+                            .is_ok()
+                    {
+                        valid_keys.insert(*k);
+                    }
+                }
+                ensure!(
+                    valid_keys.len() >= 2,
+                    "Class A trust epoch requires >= 2 distinct verified approvers"
+                );
+            }
+            TrustEpochClass::ClassB => {
+                // Class B strictly forbids Tier-0/HVA sink mutations, producer/expected/receiver changes!
+                ensure!(
+                    self.update.upsert_producers.is_empty()
+                        && self.update.upsert_expected.is_empty()
+                        && self.update.upsert_receivers.is_empty()
+                        && !self.update.upsert_nodes.is_empty()
+                        && self
+                            .update
+                            .upsert_nodes
+                            .values()
+                            .all(|n| !n.is_protected_sink() && matches!(n.credential, Some(Credential::C2 | Credential::C3))),
+                    "Class B automated enrollment strictly limited to non-sink C2/C3 workloads/devices"
+                );
+                let attested = self.approvals.iter().any(|(k, sig)| {
+                    *k == review.workload
+                        && UnparsedPublicKey::new(&ED25519, k)
+                            .verify(&msg, sig)
+                            .is_ok()
+                });
+                ensure!(
+                    attested,
+                    "Class B trust epoch requires verified SPIRE/MDM hardware attestation root signature"
+                );
             }
         }
-        ensure!(
-            valid_keys.len() >= 2,
-            "trust epoch requires >= 2 distinct verified approvers"
-        );
         Ok(())
     }
 }
@@ -287,13 +348,13 @@ impl Journal {
         )?;
         tx.commit()?;
         self.trust = candidate;
-        // Refresh incremental graph engine sink set in case new Tier-0 nodes were registered
+        // Refresh incremental graph engine sink set in case new Tier-0 or AI_IP_CROWN_JEWEL sinks were registered
         if let Ok(mut cache) = self.cache.lock() {
             let sinks: BTreeSet<String> = self
                 .trust
                 .nodes
                 .iter()
-                .filter(|(_, n)| n.tier0)
+                .filter(|(_, n)| n.is_protected_sink())
                 .map(|(id, _)| id.clone())
                 .collect();
             cache.reset_incremental(sinks);
@@ -487,6 +548,46 @@ impl Journal {
             |r| r.get(0),
         )?;
         Ok((part, global))
+    }
+
+    /// v5.1 Revision IV §4.1: Durable 15-minute per-principal CAEP cooldown check
+    /// (prevents holiday-travel revocation loops from burning velocity budgets).
+    pub fn is_caep_cooldown_active_15m(&self, principal: &str, now: i64) -> Result<bool> {
+        let cutoff = now.saturating_sub(900);
+        let cnt: i64 = self.conn.query_row(
+            "SELECT count(*) FROM v3_action_velocity WHERE partition=? AND action='EmitCaepSessionRevoked' AND recorded_at>=?",
+            params![principal, cutoff],
+            |r| r.get(0),
+        )?;
+        Ok(cnt > 0)
+    }
+
+    /// v5.1 Revision IV §4.3: Priority-reserved velocity quota check isolating `p1_tier0_hva_reserve_5m`
+    /// from `standard_sandbox_budget_5m` so low-privilege bursts cannot exhaust P1 containment ceilings.
+    pub fn check_tier_reserved_velocity(
+        &self,
+        is_p1_tier0_or_hva: bool,
+        p1_reserve_5m: i64,
+        standard_budget_5m: i64,
+        now: i64,
+    ) -> Result<bool> {
+        let cutoff = now.saturating_sub(300);
+        let bucket = if is_p1_tier0_or_hva {
+            "p1_tier0_hva"
+        } else {
+            "standard_sandbox"
+        };
+        let used: i64 = self.conn.query_row(
+            "SELECT count(*) FROM v3_action_velocity WHERE partition=? AND recorded_at>=?",
+            params![bucket, cutoff],
+            |r| r.get(0),
+        )?;
+        Ok(used
+            < if is_p1_tier0_or_hva {
+                p1_reserve_5m
+            } else {
+                standard_budget_5m
+            })
     }
 
     /// Compute starvation-proof WFQ discovery poll interval (seconds) for `producer` using live

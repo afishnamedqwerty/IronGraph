@@ -78,9 +78,11 @@ All direct HTTP graph mutation endpoints (`/v1/graph/node`, `/v1/graph/edge`, `/
    - `AiPlatform` / `Endpoint` depend on `Idp` + `CloudIam` + `Vault`
    - `CloudIam` depends on `Idp`; `Vault` depends on `CloudIam` + `Idp`
    - Prevents unrelated collector outages from stalling CI/CD `preflight` while guaranteeing fail-closed coverage across every upstream trust dependency.
-8. **Dynamic Dual-Admin Signed `TRUST_EPOCH` Governance (`POST /v3/governance/trust-epoch`)**:
-   - Implemented in [governance_epoch.rs](../crates/irongraph-server/src/hybrid/governance_epoch.rs), live enterprise inventory promotions (adding newly onboarded hosts/workloads/principals, rotating Tier-0 assets, or promoting a correlated Dark Identity to governed inventory) are submitted as monotonically sequenced `SignedTrustEpoch` deltas signed by **two distinct `trust.json → review.approvers` Ed25519 keys** (`SignedTrustEpoch::sign_dual` / `verify`).
-   - Epochs persist atomically in the SQLite `trust_epochs` table, update the live in-memory `Trust` state and `IncrementalGraphEngine` with **zero offline journal replay and zero server downtime**, replay deterministically on restart, and expose the active epoch on `GET /v3/ready` and `GET /v3/metrics` (`irongraph_hybrid_trust_epoch`).
+8. **Tiered Dynamic `TRUST_EPOCH` Governance (`POST /v3/governance/trust-epoch`)**:
+   - Implemented in [governance_epoch.rs](../crates/irongraph-server/src/hybrid/governance_epoch.rs), live inventory updates split into two authorization lanes:
+     - **Class A (`TrustEpochClass::ClassA` — Governance / Policy / `Tier0ControlPlane` / Producer & Approver Rotation)**: Requires strict dual-admin Ed25519 signatures from two distinct `trust.json → review.approvers` keys (`SignedTrustEpoch::sign_dual`).
+     - **Class B (`TrustEpochClass::ClassB` — Automated Workload / Device Enrollment)**: Permits automated single-epoch admission of non-sink `C2`/`C3` SPIRE/MDM workloads backed by a verified enterprise SPIRE/MDM hardware attestation root (`SignedTrustEpoch::sign_class_b_automated`), forbidding any `Tier0ControlPlane`/HVA/producer changes.
+   - Both lanes persist atomically in SQLite `trust_epochs`, update live state with **zero offline journal replay and zero server downtime**, replay deterministically on restart, and expose `irongraph_hybrid_trust_epoch`.
 
 ---
 
@@ -88,8 +90,8 @@ All direct HTTP graph mutation endpoints (`/v1/graph/node`, `/v1/graph/edge`, `/
 
 Every edge in the Identity Graph conforms to the compiled **Enterprise Security Representation (ESR v3)** registry ([contracts/tier1/esr_semantic.v3.yaml](../contracts/tier1/esr_semantic.v3.yaml), [crates/irongraph-esr/src/lib.rs](../crates/irongraph-esr/src/lib.rs)):
 
-- **55 strongly-typed edge kinds** across **17 classes** with strict `(from_role, to_role, predicate)` validation (e.g., `CAN_ASSUME_ROLE` requires predicate `joint_policy_allows`; `AUTHENTICATES_AS` requires `active_binding`; `INVOKES_MCP_TOOL` binds exact tool `manifest` SHA-256).
-- **Rich Entity Taxonomy (`Role`)**: `Human`, `Group`, `Role`, `Workload`, `OAuthApp`, `Grant`, `Workflow`, `SecretStore`, `SecretArtifact`, `Runtime`, `Agent`, `AgentClass`, `Tool`, `Resource`, `UntrustedContentSource`, `Host`, `Issuer`, and **`Unclassified`** (synthesized immediately for Brownfield Dark Identities).
+- **57 strongly-typed edge kinds** across **17 classes** with strict `(from_role, to_role, predicate)` validation (e.g., `CAN_ASSUME_ROLE` requires predicate `joint_policy_allows`; `AUTHENTICATES_AS` requires `active_binding`; `INVOKES_MCP_TOOL` binds exact tool `manifest` SHA-256; plus **`WRITES_MEMORY`** and **`RETRIEVES_CONTEXT`** modeling cross-session RAG/persistent-memory propagation).
+- **Rich Entity Taxonomy (`Role`)**: `Human`, `Group`, `Role`, `Workload`, `OAuthApp`, `Grant`, `Workflow`, `SecretStore`, `SecretArtifact`, `Runtime`, `Agent`, `AgentClass`, `Tool`, `Resource`, `UntrustedContentSource`, `Host`, `Issuer`, **`KnowledgeStore`** (vector DBs, enterprise RAG corpora, wikis), **`AgentMemory`** (persistent thread checkpoints, `MEMORY.md`), and **`Unclassified`** (synthesized immediately for Brownfield Dark Identities).
 - **Bitemporal Validity (`valid_from`, `valid_until`, `revision`)**:
   - Every fact records both *transaction time* (monotone journal `revision`) and *valid time* (`[valid_from, valid_until)`).
   - Historical queries (`hybrid explain --revision R --at T`) reconstruct exact graph reachability as known at revision `R` and valid at Unix time `T`. **A later grant never excuses earlier unauthorized activity.**
@@ -121,8 +123,11 @@ On the materialized OR-graph, `IncrementalGraphEngine` maintains one **reverse 0
 - **Incremental Insert & Subtree-Bounded Withdrawal Repair**:
   - **Insert**: Relaxes shortest-path distances starting strictly from the inserted edge's head.
   - **Withdrawal**: Invalidates only the downstream subtree hanging off the removed edge in each affected sink forest, then repairs those invalidated vertices locally from surviving out-edges.
-- **Hot-Path `IncrementalGraphEngine` Execution & Micro-Batching**: Every admitted page inside `Journal::import` updates the resident `IncrementalGraphEngine` via `apply_micro_batch` (eliminating `O(E)` full-journal scans on every page ingest), commits CDC bursts in `<= 250 ms` micro-batches with revision ranges, and maintains materialized interval indexes for sub-200 ms `--at` historical explains.
-- **Restart & Periodic (25-Batch) Full-Rebuild Verification Oracle**: On every process startup and automatically every `25` committed micro-batches, `Journal` invokes `IncrementalGraphEngine::verify_against_full_rebuild()` against the clean signed journal snapshot and compares reachability fact-by-fact. Any non-zero discrepancy raises a **P0 `ORACLE_DIVERGENCE` fault** (`ready = false`, freezing autonomous actions), increments `irongraph_hybrid_oracle_divergences`, and exposes live incremental watermark parity via `irongraph_hybrid_incremental_revision` on `GET /v3/ready` and `GET /v3/metrics`.
+- **Stratified Sink Taxonomy (`SinkTier::Tier0ControlPlane` vs. `SinkTier::HighValueAsset(HvaClass)`)**: Stage B runs one unified reverse 0–1 SSSP forest for performance, elevating `DATA_ACCESS` (`CAN_ACCESS_RESOURCE`, `hop_cost = 1`) **exclusively** on edges terminating at `SinkTier::HighValueAsset(_)` (`AiModelIp`, `RegulatedPii`, `SourceCode`, `Financial`, `Custom`) regardless of `prod` vs. `test_sandbox`. All outputs stratify cleanly:
+  - **`TRE` (`irongraph_hybrid_tre_bp`)** & **`Tier0_Effective`**: Computed **strictly** over `SinkTier::Tier0ControlPlane` sinks (zero dilution from HVA readers; guarantees Cedar Rule 5b can unconditionally issue reversible CAEP revocations on compromised HVA readers).
+  - **`TRE_HVA` (`irongraph_hybrid_tre_hva_unprotected_bp`)**: Quantifies HVA readers lacking full `(C3 hardware-bound + M3 mediation + cloud-enforced ENFORCED perimeter)` posture; any `HighValueAsset(_)` lacking an `Authoritative` `"ENFORCED"` perimeter emits **`P1 HVA_PERIMETER_EXPOSED`**.
+  - **Stratified Dinic Cuts**: Control-plane escalation cuts operate strictly over `Tier0ControlPlane` sinks, never conflating IAM admin removal with revoking legitimate ML-engineer HVA read access.
+- **Hot-Path `IncrementalGraphEngine` Execution & Async Single-Flight WAL Oracle**: SQLite runs in `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`. Every admitted page updates `IncrementalGraphEngine` via `apply_micro_batch` (`<= 250 ms` micro-batches), while `verify_against_full_rebuild()` executes on **startup** and on an **asynchronous single-flight background worker** (`max(25 micro-batches, 600 s wall-clock)`) over an immutable snapshot — eliminating write-lock stalls on `POST /v3/pages` while still immediately raising **`P0 ORACLE_DIVERGENCE`** (`irongraph_hybrid_oracle_divergences`) on any drift.
 
 ---
 
@@ -177,7 +182,9 @@ Implemented in [crates/irongraph-server/src/hybrid/admission.rs](../crates/irong
 - Forks the live projection in memory at a pinned `revision` (strictly **read-only**, never mutates the journal, `applied: false`).
 - Applies the proposed Terraform/Pulumi/Crossplane/GitHub IAM diff (`candidate` page) and compares `before` vs. `after` across every active context.
 - Scopes baseline fault checks strictly to `baseline.faults_intersecting(trust, affected_nodes, affected_producers)` (e.g., a stale Snowflake collector never blocks a GitHub IAM PR).
-- **Rejects (`admissible: false`)** any PR that introduces a new Tier-0 principal–sink pair, adds new sensitive data access, or **reduces the minimum-cut cost** protecting an already-reachable principal.
+- **Split Pre-Merge Gating Policy**:
+  - **`Tier0ControlPlane`**: Hard-rejects (`admissible: false`) any PR that introduces a new principal–sink pair, expands standing trust, or **reduces the minimum-cut cost** protecting an already-reachable principal.
+  - **`HighValueAsset(_)`**: Permits new human/service HVA readers **if and only if** the beneficiary holds attested `C2`/`C3` + `M3` posture AND the target HVA environment passes `enforced_perimeter_verified() == true` (`enforcement_mode == "ENFORCED"`, `external_public_api_blocked`, `egress_cross_org_blocked`, `authoritative`). Hard-rejects any `C0`/`C0b`, unattested, or dry-run/off-perimeter grant.
 
 ### Live Inline Agent Enforcement (`POST /v3/gatehouse/delta` & `Journal::attest`)
 

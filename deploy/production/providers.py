@@ -57,26 +57,50 @@ def canonicalize_secret(fmt, candidate):
 
 
 def fingerprint(config, candidate):
-    """Consume a single high-entropy candidate from a local scanner. Send only a scoped digest to KMS."""
+    """Consume a single high-entropy candidate from a local scanner. Send only a scoped digest to KMS.
+
+    Defaults to cross-account `irongraph.fingerprint.v2` (omitting destination account/provider/version
+    so secrets copied from prod/corp into standalone test sandboxes produce identical opaque MACs).
+    Set `scheme: "v1"` in config only for legacy version/account-scoped equality.
+    """
     fmt = config.get("format", "API_KEY")
+    scheme = config.get("scheme", "v2")
+    require(scheme in ("v1", "v2"), "unsupported fingerprint scheme")
     canonical = canonicalize_secret(fmt, candidate)
-    tags = [config[k] for k in ("tenant", "provider", "account", "version")]
-    require(all(isinstance(v, str) and v.strip() for v in tags), "missing fingerprint scope")
     key = config["kms_key_arn"]
     require(re.fullmatch(r"arn:aws:kms:[a-z0-9-]+:\d{12}:key/[a-zA-Z0-9-]+", key), "pin an immutable KMS key ARN")
-    # Length-delimited domain-separated preimage aligned with irongraph_lineage::fingerprint
-    preimage = bytearray(b"irongraph.fingerprint.v1")
-    for part in (config["tenant"].encode(), config["provider"].encode(), config["account"].encode(),
-                 config["version"].encode(), fmt.encode(), canonical):
-        preimage.extend(len(part).to_bytes(8, "big"))
-        preimage.extend(part)
+    if scheme == "v2":
+        require(isinstance(config.get("tenant"), str) and config["tenant"].strip(), "missing fingerprint tenant")
+        # v5.1 Revision I §1.3: Format-agnostic cross-account preimage (canonicalizer ran above;
+        # `format`, `provider`, `account`, and `version` are omitted so Vault `API_KEY` vs endpoint
+        # `PAT` drift never breaks cross-account `COPIED_OUT` equality).
+        preimage = bytearray(b"irongraph.fingerprint.v2")
+        for part in (config["tenant"].encode(), canonical):
+            preimage.extend(len(part).to_bytes(8, "big"))
+            preimage.extend(part)
+    else:
+        tags = [config[k] for k in ("tenant", "provider", "account", "version")]
+        require(all(isinstance(v, str) and v.strip() for v in tags), "missing fingerprint scope")
+        preimage = bytearray(b"irongraph.fingerprint.v1")
+        for part in (config["tenant"].encode(), config["provider"].encode(), config["account"].encode(),
+                     config["version"].encode(), fmt.encode(), canonical):
+            preimage.extend(len(part).to_bytes(8, "big"))
+            preimage.extend(part)
     hashed = hashlib.sha256(bytes(preimage)).digest()
     result = aws("kms", "generate-mac", "--key-id", key, "--mac-algorithm", "HMAC_SHA_256",
                  "--message", "fileb:///dev/stdin", payload=hashed)
     mac = base64.b64decode(result["Mac"], validate=True)
     require(result["KeyId"] == key and result["MacAlgorithm"] == "HMAC_SHA_256" and len(mac) == 32,
             "fingerprint key or algorithm mismatch")
-    return {"key_version": config["version"], "format": fmt, "key_ref": digest(key.encode()), "fingerprint": mac.hex()}
+    return {
+        "scheme": f"irongraph.fingerprint.{scheme}",
+        "fingerprint_version": 2 if scheme == "v2" else 1,
+        "key_version": config.get("version", "cross-account"),
+        "detected_format": fmt,
+        "format": fmt,
+        "key_ref": digest(key.encode()),
+        "fingerprint": mac.hex(),
+    }
 
 
 def change(kind, origin, target, binding, predicate, now, decision="Verified", expiry=None):
@@ -340,6 +364,21 @@ def idp_oauth(config):
                 "Verified" if mem.get("active", True) else "Delete",
             )
         )
+    # IdP SSO/OAuth-anchored sandbox discovery: any standalone cloud testing project authenticated
+    # via corporate IdP emits a live `AUTHENTICATES_AS` witness so unmonitored sandboxes trigger
+    # Discovery by Contradiction (`DARK_SANDBOX_UNMONITORED`) instead of flying blind.
+    for proj in feed.get("federated_projects", []):
+        changes.append(
+            change(
+                "AUTHENTICATES_AS",
+                proj["principal"],
+                proj["project_id"],
+                digest(encode(["idp_sso_federation", proj["principal"], proj["project_id"]])),
+                "active_binding",
+                feed["observed_at"],
+                "Verified" if proj.get("active", True) else "Delete",
+            )
+        )
     t_digest = digest(encode(["irongraph.transcript.v1", config["producer"], perms_ok, all_pages]))
     coverage = [
         {
@@ -424,6 +463,53 @@ def vault_audit(config):
     return feed["observed_at"], [], changes
 
 
+def egress_dns_witness(config):
+    """v5.1 Passive ZTNA/Proxy/DNS shadow-sandbox collector (`*.googleapis.com`, `*.amazonaws.com`, `*.azure.com`)."""
+    feed = json.loads(Path(config["export_file"]).read_bytes())
+    now = int(time.time())
+    require(
+        feed.get("schema") == "irongraph.egress_dns_witness.v1"
+        and feed["tenant"] == config["tenant"]
+        and feed["scope"] == config["scope"]
+        and 0 <= now - feed["observed_at"] <= 300,
+        "stale or mismatched egress DNS witness export",
+    )
+    all_pages = bool(feed.get("all_pages", False)) and not feed.get("next_token")
+    perms_ok = bool(feed.get("permissions_ok", False))
+    changes = []
+    for obs in feed.get("observations", []):
+        host = obs["target_host"]
+        if not host.endswith((".googleapis.com", ".amazonaws.com", ".azure.com")):
+            continue
+        changes.append(
+            change(
+                "AUTHENTICATES_AS",
+                obs["source_principal"],
+                obs["observed_account_or_project"],
+                digest(encode(["egress_dns_witness", obs["source_principal"], host, obs["observed_account_or_project"]])),
+                "active_binding",
+                feed["observed_at"],
+                "Verified",
+            )
+        )
+    t_digest = digest(encode(["irongraph.transcript.v1", config["producer"], perms_ok, all_pages]))
+    coverage = [
+        {
+            "kind": "AUTHENTICATES_AS",
+            "subject": subj,
+            "since": feed["observed_at"],
+            "through": feed["observed_at"],
+            "canary_at": feed["observed_at"],
+            "reconciled": bool(perms_ok and all_pages),
+            "permissions_ok": perms_ok,
+            "all_pages": all_pages,
+            "transcript_digest": t_digest,
+        }
+        for subj in sorted(feed.get("covered_subjects", ["egress-dns-proxy"]))
+    ]
+    return feed["observed_at"], coverage, changes
+
+
 def signed_page(config, sequence):
     now, coverage, changes = {
         "aws_iam": iam,
@@ -433,6 +519,7 @@ def signed_page(config, sequence):
         "vault_audit": vault_audit,
         "agent_export": agent,
         "device_posture": device_posture,
+        "egress_dns_witness": egress_dns_witness,
     }[config["adapter"]](config)
     page = {"tenant": config["tenant"], "producer": config["producer"], "scope": config["scope"],
             "sequence": sequence, "event": digest(encode([sequence, changes])), "observed_at": now,

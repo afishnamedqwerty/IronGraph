@@ -276,6 +276,18 @@ def enroll(args: argparse.Namespace) -> dict:
             "dpop_rfc9449_required": True,
             "camel_signed_provenance_required": True,
             "max_act_chain_depth": 3,
+            "human_ai_env_c3_required_including_sandboxes": True,
+            "vpc_sc_perimeter_id": args.vpc_sc_perimeter,
+            "vpc_sc_block_external_ip_and_cross_org_egress": True,
+        },
+        "human_ai_env_policy": {
+            "applies_to_sink_tiers": ["TIER0_INFRA", "AI_IP_CROWN_JEWEL"],
+            "applies_to_environment_classes": ["prod", "staging", "test_sandbox"],
+            "require_hardware_c3_dpop": True,
+            "require_mdm_compliant_device": True,
+            "vpc_sc_perimeter_id": args.vpc_sc_perimeter,
+            "block_external_ip_api_access": True,
+            "block_cross_org_bucket_and_registry_copies": True,
         },
     }
 
@@ -339,6 +351,7 @@ def main() -> None:
     e.add_argument("--cert", type=Path, default=None)
     e.add_argument("--dpop-key-handle", default="")
     e.add_argument("--key-alg", choices=["ES256", "EdDSA"], default="ES256", help="Hardware key algorithm (TPM 2.0 / Apple SE default: ES256)")
+    e.add_argument("--vpc-sc-perimeter", default="vpcsc-ai-crown-jewel-default", help="Required Cloud VPC-SC perimeter ID for prod and non-prod AI environments")
     e.add_argument("--rehearsal", action="store_true", help="Generate ephemeral software cert/key for CI rehearsal only")
     e.add_argument("--out-dir", type=Path, required=True)
     args = p.parse_args()

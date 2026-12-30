@@ -73,12 +73,18 @@ enum Commands {
     },
     /// Run CI Symbolic Property Verification over Track A v2.1 Cedar policy bundle (§3.5).
     VerifyCedar,
-    /// Run Gate 0 Semantic Contract Compatibility check between training and production manifests (§3.6).
+    /// Run Gate 0 Semantic Contract + optional OMS v1.0 Model Supply-Chain Compatibility check (§3.6, v5.1 §2.2).
     Gate0Check {
         #[arg(long)]
         training_manifest: PathBuf,
         #[arg(long)]
         production_manifest: PathBuf,
+        /// Optional OpenSSF Model Signing (OMS) v1.0 JSON bundle for `safetensors`-only + OCI digest check.
+        #[arg(long)]
+        oms_bundle: Option<PathBuf>,
+        /// Optional 64-hex Ed25519 publisher verification key for `--oms-bundle`.
+        #[arg(long)]
+        oms_pub_key_hex: Option<String>,
     },
     /// Run v2.1 5,000-World Deterministic Behavioral Equivalence CI check for container image patches (§3.6).
     EquivalenceCi {
@@ -142,10 +148,23 @@ async fn main() -> anyhow::Result<()> {
         Commands::Gate0Check {
             training_manifest,
             production_manifest,
+            oms_bundle,
+            oms_pub_key_hex,
         } => {
             let train = ContractManifest::load_yaml(training_manifest)?;
             let prod = ContractManifest::load_yaml(production_manifest)?;
             let decision = ContractManifest::verify_gate0_compatibility(&train, &prod)?;
+            if let Some(bundle_path) = oms_bundle {
+                let pub_hex = oms_pub_key_hex.ok_or_else(|| {
+                    anyhow::anyhow!("--oms-pub-key-hex is required when --oms-bundle is provided")
+                })?;
+                let pub_bytes: [u8; 32] = hex::decode(pub_hex)?
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("invalid 32-byte OMS Ed25519 public key hex"))?;
+                let bundle: irongraph_server::hybrid::OmsModelSupplyChainBundle =
+                    serde_json::from_slice(&std::fs::read(bundle_path)?)?;
+                irongraph_server::hybrid::verify_oms_model_supply_chain(&bundle, &pub_bytes)?;
+            }
             println!("{}", serde_json::to_string_pretty(&decision)?);
         }
         Commands::EquivalenceCi { worlds } => {

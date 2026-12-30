@@ -42,10 +42,10 @@ pub fn reviews(trust: &Trust, view: &View, graph: &Assessment) -> BTreeMap<Strin
         let mut actions = BTreeSet::new();
         let reachable = graph.witnesses.contains_key(subject);
         let protected = graph.standing.protected_dependencies.contains(subject)
-            || node.tier0
+            || node.is_protected_sink()
             || targets("AUTHENTICATES_AS")
                 .union(&authorized)
-                .any(|s| trust.nodes.get(s).is_some_and(|n| n.tier0));
+                .any(|s| trust.nodes.get(s).is_some_and(|n| n.is_protected_sink()));
         if sponsors.is_empty() {
             actions.insert("REQUEST_ATTESTATION");
         }

@@ -56,7 +56,8 @@ def render_bundle(args: argparse.Namespace) -> dict:
     cp_ns = validate_dns_label(args.control_plane_ns.strip(), "control-plane-ns")
     name = validate_dns_label(args.agent_name.strip(), "agent-name")
     agent_class = validate_dns_label(args.agent_class.strip(), "agent-class")
-    sa = validate_dns_label(args.service_account or f"{name}-sa", "service-account")
+    sa = validate_dns_label(args.service_account or f"{name}-executor", "service-account")
+    planner_sa = validate_dns_label(f"{name}-planner", "planner-service-account")
     require(1 <= args.x509_ttl_min <= 15, "SPIRE X.509-SVID TTL must be 1..=15 minutes")
     require(1 <= args.jwt_ttl_min <= 5, "SPIRE JWT-SVID TTL must be 1..=5 minutes")
     require(1 <= args.replicas <= 50, "replicas must be 1..=50")
@@ -67,7 +68,8 @@ def render_bundle(args: argparse.Namespace) -> dict:
         require(env_key not in FORBIDDEN_AMBIENT_ENV, f"L1 violation: forbidden ambient secret env '{env_key}'")
 
     spiffe_id = f"spiffe://{td}/ns/{ns}/sa/{sa}"
-    deploy_digest = hashlib.sha256(f"{tenant}|{spiffe_id}|{args.image}|{agent_class}".encode()).hexdigest()
+    planner_spiffe_id = f"spiffe://{td}/ns/{ns}/sa/{planner_sa}"
+    deploy_digest = hashlib.sha256(f"{tenant}|{spiffe_id}|{planner_spiffe_id}|{args.image}|{agent_class}".encode()).hexdigest()
 
     extra_env_yaml = ""
     for item in args.extra_env:
@@ -135,11 +137,28 @@ spec:
           port: 8443
     # Cloud IMDS (169.254.169.254/32) and direct 0.0.0.0/0 egress are implicitly DENIED.
 ---
+# v5.1 Revision II §2.1: Physically Isolated Layer 2 Planner Enclave ServiceAccount
+# Holds ephemeral Ed25519 SignedProvenance key in non-dumpable memory (PR_SET_DUMPABLE=0),
+# never mounts /workspace, never executes untrusted tools.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {planner_sa}
+  namespace: {ns}
+  annotations:
+    irongraph.io/spiffe-id: {json.dumps(planner_spiffe_id)}
+    irongraph.io/compartment: "l2-planner-enclave"
+automountServiceAccountToken: false
+---
+# Untrusted Tool-Execution ServiceAccount (ZERO provenance signing keys)
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {sa}
   namespace: {ns}
+  annotations:
+    irongraph.io/spiffe-id: {json.dumps(spiffe_id)}
+    irongraph.io/compartment: "l1-executor-untrusted"
 automountServiceAccountToken: false
 ---
 apiVersion: apps/v1

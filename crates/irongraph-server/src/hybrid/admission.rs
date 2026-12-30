@@ -125,12 +125,81 @@ impl Journal {
             let new = Projection::new(&self.registry, &self.trust, &future, ctx);
             let before = old.assess();
             let after = new.assess();
-            let delta = ChangeImpact::compare_scoped(
+            let mut delta = ChangeImpact::compare_scoped(
                 &before,
                 &after,
                 &baseline_relevant_faults,
                 &future_relevant_faults,
             );
+            // v5.1 Revision I Split Preflight Policy:
+            // - `Tier0ControlPlane`: hard-reject ANY new principal-to-sink pair or min-cut reduction.
+            // - `HighValueAsset`: permit new readers iff beneficiary holds attested `C2`/`C3` + `M3`
+            //   posture AND the target HVA environment passes `enforced_perimeter_verified() == true`;
+            //   hard-reject any `C0`/`C0b`, unattested, or off-perimeter grant.
+            let mut rejected_hva_grants = Vec::new();
+            let mut approved_hva_grants = Vec::new();
+            for (reader, sinks_map) in &after.hva_witnesses {
+                for sink in sinks_map.keys() {
+                    let existed = before
+                        .hva_witnesses
+                        .get(reader)
+                        .is_some_and(|m| m.contains_key(sink));
+                    if existed {
+                        continue;
+                    }
+                    let reader_posture_ok = future.node_for(&self.trust, reader).is_some_and(|n| {
+                        matches!(
+                            n.credential,
+                            Some(
+                                irongraph_lineage::Credential::C2
+                                    | irongraph_lineage::Credential::C3
+                            )
+                        ) && n.mediation == Some(irongraph_lineage::Mediation::M3)
+                    });
+                    let perimeter_ok = self
+                        .trust
+                        .nodes
+                        .get(sink)
+                        .is_some_and(irongraph_lineage::Node::enforced_perimeter_verified);
+                    if reader_posture_ok && perimeter_ok {
+                        approved_hva_grants.push((reader.clone(), sink.clone()));
+                    } else {
+                        rejected_hva_grants.push(json!({
+                            "reader": reader,
+                            "hva_sink": sink,
+                            "reader_posture_c2_c3_m3": reader_posture_ok,
+                            "enforced_perimeter_verified": perimeter_ok,
+                        }));
+                    }
+                }
+            }
+            // If every `new_data_access` impact was strictly an approved HVA reader grant and no
+            // Tier-0 or standing-trust regression occurred, do not falsely block the PR!
+            if !approved_hva_grants.is_empty() && rejected_hva_grants.is_empty() {
+                let approved_set: BTreeSet<(&str, &str)> = approved_hva_grants
+                    .iter()
+                    .map(|(r, s)| (r.as_str(), s.as_str()))
+                    .collect();
+                let non_approved_data_access = delta
+                    .new_data_access
+                    .iter()
+                    .any(|(src, dst, _)| !approved_set.contains(&(src.as_str(), dst.as_str())));
+                if !non_approved_data_access
+                    && delta.new_pairs.is_empty()
+                    && delta.new_downstream.is_empty()
+                    && delta.new_sessions.is_empty()
+                    && delta.new_unclassified.is_empty()
+                    && delta.new_agent_routes.is_empty()
+                    && delta.new_static_bindings.is_empty()
+                    && delta.new_issuers.is_empty()
+                    && delta.new_ambient_agents.is_empty()
+                    && baseline_relevant_faults.is_empty()
+                    && future_relevant_faults.is_empty()
+                    && before.context == after.context
+                {
+                    delta.blocked = false;
+                }
+            }
             let mut reduced = vec![];
             for entry in before.witnesses.keys().filter(|k| {
                 after.witnesses.contains_key(*k)
@@ -145,11 +214,13 @@ impl Journal {
                     reduced.push((entry.clone(), a, b));
                 }
             }
-            admissible &= !delta.blocked && reduced.is_empty();
+            admissible &= !delta.blocked && reduced.is_empty() && rejected_hva_grants.is_empty();
             impacts.push(json!({
                 "context": ctx,
                 "impact": delta,
                 "reduced_cuts": reduced,
+                "approved_hva_grants": approved_hva_grants,
+                "rejected_hva_grants": rejected_hva_grants,
                 "faults": future_relevant_faults,
             }));
         }
@@ -166,4 +237,111 @@ impl Journal {
             "contexts":impacts,"applied":false}),
         )
     }
+}
+
+/// v5.1 Revision II §2.2: OpenSSF Model Signing (OMS) v1.0 + `safetensors`-only supply-chain
+/// verification bundle required by `gate0-check` before SGLang Pools 1 or 2 mount any checkpoint
+/// or Tinker LoRA adapter.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OmsModelSupplyChainBundle {
+    pub oms_spec_version: String,
+    pub model_id: String,
+    pub signer_identity: String,
+    /// Relative artifact paths -> lowercase 64-hex SHA-256 digests.
+    pub file_digests: BTreeMap<String, String>,
+    pub lora_adapter_digest: Option<String>,
+    /// Immutable OCI serving container digest (`...@sha256:<64 hex>`).
+    pub oci_image_digest: String,
+    pub tinker_quarantine_passed: bool,
+    pub modelscan_clean: bool,
+    pub signature_hex: String,
+}
+
+impl OmsModelSupplyChainBundle {
+    pub fn canonical_manifest_bytes(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            "irongraph.oms.v1",
+            &self.oms_spec_version,
+            &self.model_id,
+            &self.signer_identity,
+            &self.file_digests,
+            &self.lora_adapter_digest,
+            &self.oci_image_digest,
+            self.tinker_quarantine_passed,
+            self.modelscan_clean,
+        ))?)
+    }
+
+    pub fn sign(mut self, publisher_key: &ring::signature::Ed25519KeyPair) -> Result<Self> {
+        let msg = self.canonical_manifest_bytes()?;
+        self.signature_hex = hex::encode(publisher_key.sign(&msg).as_ref());
+        Ok(self)
+    }
+}
+
+/// Enforce all 4 mandatory SAIF 2.0 / OMS v1.0 supply-chain gates:
+/// 1. Detached OMS v1.0 cryptographic signature over file manifest & LoRA digest
+/// 2. Zero-Pickle Execution Ban (rejects `.bin`, `.pt`, `.pth`, `.pkl`; requires `.safetensors`)
+/// 3. Immutable OCI `@sha256:<64 hex>` image digest pinning
+/// 4. External Tinker output quarantine (`tinker_quarantine_passed && modelscan_clean`)
+pub fn verify_oms_model_supply_chain(
+    bundle: &OmsModelSupplyChainBundle,
+    publisher_pub_key: &[u8; 32],
+) -> Result<()> {
+    use ring::signature::{UnparsedPublicKey, ED25519};
+    ensure!(
+        bundle.oms_spec_version == "1.0"
+            && !bundle.model_id.trim().is_empty()
+            && !bundle.signer_identity.trim().is_empty()
+            && !bundle.file_digests.is_empty(),
+        "OMS_VIOLATION: invalid OMS v1.0 metadata or empty file manifest"
+    );
+    // 1. Detached OMS signature
+    let msg = bundle.canonical_manifest_bytes()?;
+    let sig = hex::decode(&bundle.signature_hex).context("invalid OMS signature hex")?;
+    UnparsedPublicKey::new(&ED25519, publisher_pub_key)
+        .verify(&msg, &sig)
+        .map_err(|_| anyhow::anyhow!("OMS_VIOLATION: detached OMS v1.0 signature mismatch"))?;
+    // 2. Zero-Pickle Execution Ban (`safetensors`-only weights)
+    let mut has_safetensors = false;
+    for (file, digest_hex) in &bundle.file_digests {
+        let lower = file.to_ascii_lowercase();
+        ensure!(
+            !(lower.ends_with(".bin")
+                || lower.ends_with(".pt")
+                || lower.ends_with(".pth")
+                || lower.ends_with(".pkl")),
+            "OMS_VIOLATION: forbidden pickle/arbitrary-deserialization weight artifact '{}'",
+            file
+        );
+        ensure!(
+            digest_hex.len() == 64 && digest_hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "OMS_VIOLATION: malformed SHA-256 digest for '{}'",
+            file
+        );
+        if lower.ends_with(".safetensors") {
+            has_safetensors = true;
+        }
+    }
+    ensure!(
+        has_safetensors,
+        "OMS_VIOLATION: checkpoint must contain verified .safetensors weight artifacts"
+    );
+    // 3. Immutable OCI runtime digest pinning
+    let sha_part = bundle
+        .oci_image_digest
+        .split_once("@sha256:")
+        .map(|(_, h)| h)
+        .unwrap_or("");
+    ensure!(
+        sha_part.len() == 64 && sha_part.bytes().all(|b| b.is_ascii_hexdigit()),
+        "OMS_VIOLATION: SGLang OCI image must be pinned by immutable @sha256 digest"
+    );
+    // 4. Tinker output quarantine verification
+    ensure!(
+        bundle.tinker_quarantine_passed && bundle.modelscan_clean,
+        "OMS_VIOLATION: Tinker LoRA output failed air-gapped modelscan or quarantine checks"
+    );
+    Ok(())
 }

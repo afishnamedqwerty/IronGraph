@@ -1,6 +1,7 @@
 //! Local operator interface for shadow deployment. Every write and outbox publication
 //! shares a SQLite transaction. The journal is authoritative, projections are disposable.
 mod admission;
+pub use admission::{verify_oms_model_supply_chain, OmsModelSupplyChainBundle};
 mod authority;
 pub mod cognitive;
 pub mod cutover;
@@ -209,7 +210,9 @@ struct VerifiedCache {
     incremental: irongraph_graph::IncrementalGraphEngine,
     incremental_revision: i64,
     batches_since_oracle: u64,
-    oracle_divergences: u64,
+    last_oracle_ts: i64,
+    oracle_in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    oracle_divergences: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl VerifiedCache {
@@ -220,7 +223,9 @@ impl VerifiedCache {
             incremental: irongraph_graph::IncrementalGraphEngine::new(sinks),
             incremental_revision: 0,
             batches_since_oracle: 0,
-            oracle_divergences: 0,
+            last_oracle_ts: 0,
+            oracle_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            oracle_divergences: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -231,9 +236,12 @@ impl VerifiedCache {
     }
 
     /// Incrementally apply any unapplied pages in `self.rows` to the Stage B `IncrementalGraphEngine`
-    /// and run periodic full-rebuild oracle verification (P0 freeze on divergence).
+    /// and schedule the asynchronous single-flight WAL-snapshot full-rebuild oracle on hybrid cadence
+    /// `max(25 micro-batches, 600s wall-clock)` — zero write-lock stalls on `POST /v3/pages` (v5.1 §2.3).
     fn sync_incremental(&mut self) {
-        const ORACLE_INTERVAL: u64 = 25;
+        use std::sync::atomic::Ordering;
+        const ORACLE_MIN_BATCHES: u64 = 25;
+        const ORACLE_MIN_WALL_SECS: i64 = 600;
         let start = self
             .rows
             .partition_point(|(rev, _)| *rev <= self.incremental_revision);
@@ -281,11 +289,25 @@ impl VerifiedCache {
             self.incremental
                 .apply_micro_batch(from_rev, max_rev.max(1) as u64, mutations, max_ts);
             self.batches_since_oracle = self.batches_since_oracle.saturating_add(1);
-            if self.batches_since_oracle >= ORACLE_INTERVAL {
+            let wall_elapsed = max_ts.saturating_sub(self.last_oracle_ts);
+            if self.batches_since_oracle >= ORACLE_MIN_BATCHES
+                && wall_elapsed >= ORACLE_MIN_WALL_SECS
+                && self
+                    .oracle_in_flight
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
                 self.batches_since_oracle = 0;
-                if self.incremental.verify_against_full_rebuild().is_err() {
-                    self.oracle_divergences = self.oracle_divergences.saturating_add(1);
-                }
+                self.last_oracle_ts = max_ts;
+                let mut snapshot = self.incremental.clone();
+                let in_flight = self.oracle_in_flight.clone();
+                let divs = self.oracle_divergences.clone();
+                std::thread::spawn(move || {
+                    if snapshot.verify_against_full_rebuild().is_err() {
+                        divs.fetch_add(1, Ordering::AcqRel);
+                    }
+                    in_flight.store(false, Ordering::Release);
+                });
             }
         }
         self.incremental_revision = max_rev;
@@ -437,7 +459,7 @@ impl Journal {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode=WAL;
-            PRAGMA synchronous=FULL;
+            PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS cutovers(id TEXT PRIMARY KEY,revision INTEGER,proof BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS plans(id BLOB PRIMARY KEY,partition TEXT NOT NULL,reserved INTEGER NOT NULL,expires INTEGER NOT NULL,approval BLOB NOT NULL,readback BLOB,verified INTEGER);
             CREATE TABLE IF NOT EXISTS attestations(nonce BLOB PRIMARY KEY,authority BLOB NOT NULL,receipt BLOB);
@@ -478,7 +500,7 @@ impl Journal {
             .trust
             .nodes
             .iter()
-            .filter(|(_, n)| n.tier0)
+            .filter(|(_, n)| n.is_protected_sink())
             .map(|(id, _)| id.clone())
             .collect();
         let mut sequences = BTreeMap::new();
@@ -501,7 +523,9 @@ impl Journal {
             cache.sync_incremental();
             // Run full-rebuild oracle verification on every restart!
             if cache.incremental.verify_against_full_rebuild().is_err() {
-                cache.oracle_divergences = cache.oracle_divergences.saturating_add(1);
+                cache
+                    .oracle_divergences
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             }
         }
         Ok(journal)
@@ -987,6 +1011,8 @@ impl HybridArgs {
                     revision,
                     context,
                     case_id: None,
+                    hard_behavioral_posture_anomaly: false,
+                    cryptographic_unattested_external_posture: false,
                 };
                 let snap = journal.prepare_triage_snapshot(&req, now)?;
                 let cfg = sglang_verdict_url.map(|base_url| irongraph_sglang::SglangClientConfig {
@@ -1088,14 +1114,13 @@ impl HybridArgs {
                     journal.explain(at.unwrap_or(now), revision, context.as_deref(), &[])?;
                 let node = journal.trust.nodes.get(&target).context("unknown target")?;
                 let graph = &report.graph;
-                let protected = node.tier0
+                let protected = node.is_protected_sink()
                     || graph.standing.protected_dependencies.contains(&target)
                     || !graph.faults.is_empty()
                     || !stream_faults(&journal.conn)?.is_empty()
-                    || graph
-                        .impacts
-                        .iter()
-                        .any(|(from, to, _)| from == &target && journal.trust.nodes[to].tier0);
+                    || graph.impacts.iter().any(|(from, to, _)| {
+                        from == &target && journal.trust.nodes[to].is_protected_sink()
+                    });
                 if !graph.faults.is_empty() {
                     data["open_d4_in_region"] = json!(true);
                     data["coverage_complete"] = json!(false);

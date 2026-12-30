@@ -77,3 +77,5 @@ kinds:
   GRANT_ACTS_AS:            [DELEGATION_GRANT, Grant, Principal, scoped_delegation, REVOKE_GRANT]
   CAN_MINT_AS:              [DELEGATION_GRANT, Principal, Principal, renewable_grant, RESTRICT_ISSUANCE]
   CAN_INVOKE_AGENT:         [DIRECT_EXECUTION, Principal, Agent, callable_task, REVOKE_GRANT]
+  WRITES_MEMORY:            [AGENT_STEERING, Agent, AgentMemory, memory_write, QUARANTINE_MEMORY]
+  RETRIEVES_CONTEXT:        [AGENT_STEERING, Agent, KnowledgeStore, context_retrieval, RESTRICT_CHANNEL]

@@ -24,11 +24,11 @@ use axum::{
 };
 use gatehouse::{
     broadcast_revocation_fanout, exchange_id_jag_rfc7523, execute_m1_egress_broker,
-    verify_layer1_encapsulation, AuthZenDecision, AuthZenRequest, CoazMetaDescriptor,
-    DepthSimplexSessionRatchet, ExternalCasNonceLedger, GatewayReplica, GatewayVerdict,
-    GraphDeltaOracle, Key, Layer1Attestation, M1BrokerRequest, M3CallContext, PinnedToolManifest,
-    SharedAtomicCasStore, SignedIdJagAssertion, SignedProvenance, SignedTxnToken,
-    SsfSuspensionEvent,
+    verify_human_ai_env_access, verify_layer1_encapsulation, AuthZenDecision, AuthZenRequest,
+    CoazMetaDescriptor, DepthSimplexSessionRatchet, ExternalCasNonceLedger, GatewayReplica,
+    GatewayVerdict, GraphDeltaOracle, HumanProtectedEnvAccessRequest, Key, Layer1Attestation,
+    M1BrokerRequest, M3CallContext, PinnedToolManifest, SharedAtomicCasStore, SignedIdJagAssertion,
+    SignedProvenance, SignedTxnToken, SsfSuspensionEvent,
 };
 use irongraph_cedar::hybrid::FrontierEnsemblePdp;
 use ring::signature::Ed25519KeyPair;
@@ -520,9 +520,66 @@ async fn pep_health(State(state): State<PepState>) -> Response {
     )
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HumanAiEnvEvalRequest {
+    pub http_method: String,
+    pub http_uri: String,
+    pub bound_token_bytes: Vec<u8>,
+    pub access: HumanProtectedEnvAccessRequest,
+    #[serde(default)]
+    pub now_override: Option<i64>,
+}
+
+async fn evaluate_human_ai_env_access(
+    State(state): State<PepState>,
+    body: axum::body::Bytes,
+) -> Response {
+    let req: HumanAiEnvEvalRequest = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => return opaque_deny(&format!("MALFORMED_HUMAN_AI_ENV_REQUEST:{err}")),
+    };
+    let now = req
+        .now_override
+        .unwrap_or_else(|| chrono::Utc::now().timestamp());
+    let mut ledger = match state.nonce_ledger.lock() {
+        Ok(g) => g,
+        Err(_) => return opaque_deny("NONCE_LEDGER_UNAVAILABLE"),
+    };
+    match verify_human_ai_env_access(
+        &req.access,
+        &state.config.tenant,
+        &state.config.trust_domain,
+        &req.http_method,
+        &req.http_uri,
+        &req.bound_token_bytes,
+        now,
+        &mut *ledger,
+    ) {
+        Ok(verified) => json_reply(
+            StatusCode::OK,
+            json!({
+                "verdict": "PERMIT",
+                "human_upn": verified.human_upn,
+                "target_env": verified.target_env,
+                "environment_class": verified.environment_class,
+                "perimeter_id": verified.perimeter_id,
+                "credential_class": verified.device_identity.derived_credential_class,
+                "mediation_class": verified.device_identity.derived_mediation_class,
+                "transport_mode": verified.device_identity.transport_mode,
+            }),
+        ),
+        Err(err) => opaque_deny(&format!("HUMAN_AI_ENV_DENIED:{err}")),
+    }
+}
+
 pub fn pep_router(state: PepState) -> Router {
     Router::new()
         .route("/ext_authz", post(evaluate_ext_authz))
+        .route("/ext_authz/human-hva", post(evaluate_human_ai_env_access))
+        .route(
+            "/ext_authz/human-ai-env",
+            post(evaluate_human_ai_env_access),
+        )
         .route("/authzen/v1/evaluation", post(evaluate_ext_authz))
         .route("/oauth2/id-jag/exchange", post(id_jag_exchange_handler))
         .route("/m1/egress", post(m1_egress_handler))
@@ -541,4 +598,111 @@ pub async fn serve_pep(config_path: &std::path::Path, bind: std::net::SocketAddr
     tracing::info!(%bind, "ig-gatehouse-pep inline PEP daemon listening");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// v5.1 Revision IV §4.2: Target-Resource Lineage Effect Classifier.
+/// Upgrades static tool-name prefixes to target-resource lineage binding: any write/push/put tool
+/// targeting `.github/workflows/*`, IaC (`*.tf`, Crossplane/Helm), Lambda/Cloud Run code buckets,
+/// or privileged K8s ConfigMaps unconditionally forces a live `POST /v3/gatehouse/delta` check.
+pub fn requires_live_graph_delta_by_lineage(
+    tool_name: &str,
+    target_resource_path: &str,
+    target_reaches_tier0_or_hva: bool,
+) -> bool {
+    if target_reaches_tier0_or_hva {
+        return true;
+    }
+    let t = tool_name.to_ascii_lowercase();
+    let p = target_resource_path.to_ascii_lowercase();
+    let is_write = t.contains("write")
+        || t.contains("push")
+        || t.contains("put")
+        || t.contains("patch")
+        || t.contains("apply")
+        || t.contains("create")
+        || t.contains("update")
+        || t.starts_with("aws.iam.")
+        || t.starts_with("k8s.rbac.");
+    if !is_write {
+        return false;
+    }
+    p.contains(".github/workflows/")
+        || p.ends_with(".tf")
+        || p.ends_with(".tfvars")
+        || p.contains("crossplane")
+        || p.contains("helm/")
+        || p.contains("charts/")
+        || p.contains("lambda-code")
+        || p.contains("cloudrun-code")
+        || p.contains("kube-system/configmap")
+        || t.starts_with("aws.iam.")
+        || t.starts_with("k8s.rbac.")
+}
+
+/// v5.1 Revision IV §4.2: Inline Authorized-Channel Egress DLP Filter (`ig-gatehouse-pep`).
+/// Scans outbound write bodies on `AllowlistedDomain` channels (Slack, GitHub comments, email,
+/// webhooks) for raw secret material, known `irongraph.fingerprint.v2` MAC matches, and base64/
+/// base32 covert URL-parameter smuggling.
+pub fn inspect_authorized_channel_egress_dlp(
+    outbound_body: &str,
+    outbound_url: &str,
+    known_v2_mac_hashes: &BTreeSet<String>,
+    candidate_v2_mac: Option<&str>,
+) -> Option<&'static str> {
+    if irongraph_lineage::contains_raw_credential_material(outbound_body).is_some() {
+        return Some("DLP_RAW_SECRET_DETECTED");
+    }
+    if let Some(mac) = candidate_v2_mac {
+        if known_v2_mac_hashes.contains(mac) {
+            return Some("DLP_KMS_FINGERPRINT_V2_MATCH");
+        }
+    }
+    // Covert URL-parameter base64/base32 exfiltration smuggling guard (long high-entropy query param)
+    if let Some((_, query)) = outbound_url.split_once('?') {
+        for kv in query.split('&') {
+            if let Some((_, val)) = kv.split_once('=') {
+                let is_encoded = val.len() >= 64
+                    && val
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+/_=-".contains(&b));
+                if is_encoded {
+                    return Some("DLP_COVERT_URL_SMUGGLING");
+                }
+            }
+        }
+    }
+    None
+}
+
+/// v5.1 Revision III §3.3: Asynchronous Ring-Buffered `Signed<Usage>` Receipt Spool.
+/// Spools non-Tier-0 / read-only receipts locally and batch-flushes every 1s to `POST /v3/usage`
+/// (keeping synchronous confirmation strictly for `Tier0ControlPlane` & `HighValueAsset` mutations).
+#[derive(Debug, Default)]
+pub struct AsyncUsageRingBuffer {
+    capacity: usize,
+    buffered: std::collections::VecDeque<Value>,
+}
+
+impl AsyncUsageRingBuffer {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(16),
+            buffered: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// Returns `true` if receipt was queued asynchronously, `false` if caller MUST flush synchronously
+    /// (Tier-0 / HVA mutation or buffer saturation).
+    pub fn enqueue_or_require_sync(&mut self, receipt: Value, is_protected_mutation: bool) -> bool {
+        if is_protected_mutation || self.buffered.len() >= self.capacity {
+            return false;
+        }
+        self.buffered.push_back(receipt);
+        true
+    }
+
+    pub fn drain_batch(&mut self, max_items: usize) -> Vec<Value> {
+        let n = max_items.min(self.buffered.len());
+        self.buffered.drain(..n).collect()
+    }
 }

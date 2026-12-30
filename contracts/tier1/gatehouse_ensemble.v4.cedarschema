@@ -8,6 +8,8 @@ namespace Gatehouse {
   type DecisionContext = {
     session_policy_denials_15m: Long,
     session_compactions_30m: Long,
+    session_holds_privileged_write_grant: Bool,
+    compaction_after_untrusted_ingest: Bool,
     depth_simplex_anomaly_bp: Long,
     cot_depth_divergence_bp: Long,
     human_approval_grant_verified: Bool,

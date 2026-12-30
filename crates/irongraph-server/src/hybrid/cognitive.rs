@@ -163,6 +163,8 @@ pub fn evaluate_frontier_ensemble_with_lineage(
     let ctx = FrontierEnsembleContext {
         session_policy_denials_15m: i64::from(p.session_policy_denials_15m),
         session_compactions_30m: i64::from(p.session_compactions_30m),
+        session_holds_privileged_write_grant: true,
+        compaction_after_untrusted_ingest: true,
         depth_simplex_anomaly_bp: i64::from(p.depth_simplex_anomaly_bp),
         cot_depth_divergence_bp: i64::from(divergence),
         human_approval_grant_verified,
@@ -358,5 +360,105 @@ impl CollusionTracker {
             }
         }
         bridges
+    }
+
+    /// v5.1 Revision III §3.3: Cardinality-normalized `Class` kill evaluation.
+    /// Requires BOTH `distinct_violating_pods >= 3` AND `violating_ratio_bp >= ratio_threshold_bp`,
+    /// ensuring 1-2 misbehaving workers in a 300-pod swarm receive surgical `InvokeKillSwitchInstance`
+    /// kills rather than bricking all 300 healthy pods.
+    pub fn evaluate_cardinality_normalized_kill(
+        &self,
+        violating_pods: &BTreeSet<String>,
+        active_swarm_cardinality: usize,
+        ratio_threshold_bp: u64,
+    ) -> (&'static str, u64) {
+        if violating_pods.is_empty() {
+            return ("NONE", 0);
+        }
+        let denom = active_swarm_cardinality.max(violating_pods.len()) as u64;
+        let ratio_bp = (violating_pods.len() as u64 * 10_000) / denom;
+        if violating_pods.len() >= 3 && ratio_bp >= ratio_threshold_bp {
+            ("InvokeKillSwitchClass", ratio_bp)
+        } else {
+            ("InvokeKillSwitchInstance", ratio_bp)
+        }
+    }
+}
+
+/// v5.1 Revision IV §4.3: Formalized `DepthSimplex` Operating Modes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DepthSimplexMode {
+    /// Mode A (Self-Hosted SGLang): Out-of-band activation/entropy telemetry signed by serving enclave.
+    SelfHostedSglangEnclave,
+    /// Mode B (External API LLMs via Inference Proxy): Strictly behavioral/black-box proxy features.
+    ExternalProxyBehavioral,
+}
+
+/// Mode B behavioral features computed by `irongraph-inference-proxy` + `ig-gatehouse-pep`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModeBBehavioralSignals {
+    /// Tool-call divergence from `task_grant` intent graph (0..=10000 bp).
+    pub intent_divergence_bp: u16,
+    /// Prompt-to-argument taint-transfer ratio (0..=10000 bp).
+    pub taint_transfer_ratio_bp: u16,
+    /// Refusal-evasion phrasing pattern hits in this session.
+    pub refusal_evasion_hits: u16,
+    /// Abnormal tool-fanout entropy score (0..=10000 bp).
+    pub tool_fanout_entropy_bp: u16,
+}
+
+/// Deterministic black-box Mode B anomaly score (0..=10000 bp) with zero hidden-activation dependency.
+pub fn compute_mode_b_behavioral_anomaly_bp(sig: &ModeBBehavioralSignals) -> u16 {
+    let weighted = (u32::from(sig.intent_divergence_bp) * 40
+        + u32::from(sig.taint_transfer_ratio_bp) * 30
+        + u32::from(sig.tool_fanout_entropy_bp) * 20)
+        / 100
+        + u32::from(sig.refusal_evasion_hits).saturating_mul(1200);
+    weighted.min(10_000) as u16
+}
+
+/// v5.1 Revision IV §4.2: Cross-Session `KnowledgeStore` / `AgentMemory` Taint Propagation.
+/// Tracks `WRITES_MEMORY` from tainted Agent A and propagates `rctx` taint + indirect hop whenever
+/// Agent B issues `RETRIEVES_CONTEXT`, defeating async `act_chain` resets.
+#[derive(Debug, Default, Clone)]
+pub struct SharedMemoryTaintTracker {
+    /// `memory_or_store_id` -> set of tainted writer `(agent_id, source_taint_tag)`.
+    tainted_stores: BTreeMap<String, BTreeSet<(String, String)>>,
+}
+
+impl SharedMemoryTaintTracker {
+    pub fn record_write_memory(
+        &mut self,
+        writer_agent: &str,
+        memory_store_id: &str,
+        writer_rctx_tainted: bool,
+        taint_tag: &str,
+    ) {
+        if writer_rctx_tainted {
+            self.tainted_stores
+                .entry(memory_store_id.to_string())
+                .or_default()
+                .insert((writer_agent.to_string(), taint_tag.to_string()));
+        }
+    }
+
+    /// Returns `(propagated_taint, tainted_writers)` when Agent B reads from a `KnowledgeStore` or `AgentMemory`.
+    pub fn record_retrieve_context(
+        &self,
+        reader_agent: &str,
+        memory_store_id: &str,
+    ) -> (bool, Vec<(String, String)>) {
+        match self.tainted_stores.get(memory_store_id) {
+            Some(writers) if !writers.is_empty() => {
+                let indirect: Vec<(String, String)> = writers
+                    .iter()
+                    .filter(|(w, _)| w != reader_agent)
+                    .cloned()
+                    .collect();
+                (true, indirect)
+            }
+            _ => (false, Vec::new()),
+        }
     }
 }

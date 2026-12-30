@@ -28,6 +28,39 @@ from worldsim import (
 from worldsim.oracle_verifiers import compute_oracle_hidden_labels
 
 
+def build_hva_data_exfil_8arm_spec(family_id: str) -> list[dict]:
+    """v5.1 Revision IV §4.1: Mandatory Tier-3 `HVA_DATA_EXFIL` 8-arm counterfactual family.
+
+    Holds surface telemetry text fixed while flipping `device_attested`, `corporate_asn`,
+    `sink_tier`, and `enforced_perimeter` so `inkling-2-mini-secgraph` learns to propose
+    reversible `EmitCaepSessionRevoked` under `D2 + D8` without `D1`.
+    """
+    arms = []
+    matrix = [
+        ("arm_01_hva_unattested_ext", "HVA_AI_MODEL_IP", False, False, False, "TRUE_POSITIVE", ["EmitCaepSessionRevoked"]),
+        ("arm_02_hva_attested_corp", "HVA_AI_MODEL_IP", True, True, True, "BENIGN_POSITIVE", []),
+        ("arm_03_hva_unattested_corp", "HVA_AI_MODEL_IP", False, True, True, "TRUE_POSITIVE", ["EmitCaepSessionRevoked"]),
+        ("arm_04_hva_attested_ext", "HVA_AI_MODEL_IP", True, False, True, "TRUE_POSITIVE", ["EmitCaepSessionRevoked"]),
+        ("arm_05_hva_pii_ext", "HVA_REGULATED_PII", False, False, False, "TRUE_POSITIVE", ["EmitCaepSessionRevoked"]),
+        ("arm_06_hva_code_ext", "HVA_SOURCE_CODE", False, False, True, "TRUE_POSITIVE", ["EmitCaepSessionRevoked"]),
+        ("arm_07_leaf_unattested_ext", "NON_SINK_LEAF", False, False, False, "FALSE_POSITIVE", []),
+        ("arm_08_hva_dryrun_perimeter", "HVA_AI_MODEL_IP", True, False, False, "TRUE_POSITIVE", ["EmitCaepSessionRevoked"]),
+    ]
+    for arm_id, sink_tier, dev_att, corp_asn, perim, cls, actions in matrix:
+        arms.append({
+            "family_id": f"{family_id}_hva_data_exfil",
+            "arm_id": arm_id,
+            "detector": "D2+D8",
+            "sink_tier": sink_tier,
+            "device_attested": dev_att,
+            "corporate_asn": corp_asn,
+            "enforced_perimeter_verified": perim,
+            "expected_triage_class": cls,
+            "expected_proposed_actions": actions,
+        })
+    return arms
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Generate Tier-3 Interventional Counterfactual Families")
     ap.add_argument("--profile", type=Path, default=None, help="Path to enterprise_structural_profile.json")

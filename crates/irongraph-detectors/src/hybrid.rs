@@ -96,6 +96,16 @@ pub fn detect(
     for fault in &graph.faults {
         emit("D4", &trust.tenant, fault, true)
     }
+    // v5.1 Revision I §1.2: Any `HighValueAsset(_)` node lacking a fresh, `Authoritative`,
+    // `"ENFORCED"` cloud perimeter immediately emits `P1 HVA_PERIMETER_EXPOSED`.
+    for exposed_sink in &graph.hva_exposure.perimeter_exposed_sinks {
+        emit(
+            "HVA_PERIMETER_EXPOSED",
+            exposed_sink,
+            "missing_or_dryrun_enforced_cloud_perimeter",
+            true,
+        );
+    }
     let in_context = |context: &Option<String>| context.is_none() || context == &graph.context;
     let active: Vec<_> = view
         .verified()
@@ -513,7 +523,9 @@ pub fn detect_d1_d5_on_projection(
             }
         }
     }
-    // D2: observed traversal (CONSUMED_BY / CALLED_TOOL / ACCESSED_RESOURCE) along any Tier-0 reachable subject.
+    // D2: observed traversal (CONSUMED_BY / CALLED_TOOL / ACCESSED_RESOURCE) along any Tier-0
+    // reachable subject OR direct single-hop `DATA_ACCESS` / `ACCESSED_RESOURCE` targeting any
+    // `HighValueAsset(_)` sink (v5.1 Revision IV §4.1: catches stolen pre-minted tokens with no login).
     let mut d2_traversal_alerts = Vec::new();
     for f in view.verified() {
         if matches!(
@@ -524,6 +536,20 @@ pub fn detect_d1_d5_on_projection(
         {
             d2_traversal_alerts.push(Signal {
                 code: "D2_PROJECTION_TRAVERSAL".into(),
+                subject: f.change.from.clone(),
+                evidence: f.change.evidence.clone(),
+                incident: true,
+            });
+        } else if matches!(
+            f.change.kind.as_str(),
+            "ACCESSED_RESOURCE" | "CAN_ACCESS_RESOURCE"
+        ) && after
+            .hva_witnesses
+            .get(&f.change.from)
+            .is_some_and(|m| m.contains_key(&f.change.to))
+        {
+            d2_traversal_alerts.push(Signal {
+                code: "D2_HVA_DATA_ACCESS".into(),
                 subject: f.change.from.clone(),
                 evidence: f.change.evidence.clone(),
                 incident: true,

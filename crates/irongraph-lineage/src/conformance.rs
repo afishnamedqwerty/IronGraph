@@ -159,7 +159,25 @@ pub fn schedule_discovery_budget(
     plan
 }
 
-/// Per-identity behavioral baseline joined to graph position (v4 Clutch comparison).
+fn default_true() -> bool {
+    true
+}
+
+/// Returns true for cloud / SCM / registry data-plane read actions whose object-count or
+/// repo-clone anomalies catch model-code exfiltration even at low byte volume.
+pub fn is_data_plane_read_action(action: &str) -> bool {
+    matches!(
+        action,
+        "storage.objects.get"
+            | "git-upload-pack"
+            | "artifactregistry.download"
+            | "s3:GetObject"
+            | "gcs.objects.get"
+            | "ecr:BatchGetImage"
+    )
+}
+
+/// Per-identity behavioral & data-plane object-access baseline joined to graph position (D8).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IdentityBehaviorBaseline {
     pub consumers: BTreeSet<String>,
@@ -167,6 +185,13 @@ pub struct IdentityBehaviorBaseline {
     pub asns: BTreeSet<String>,
     pub user_agents: BTreeSet<String>,
     pub api_actions: BTreeSet<String>,
+    /// Max observed per-window object/repo download count per data-plane action
+    /// (`storage.objects.get`, `git-upload-pack`, `artifactregistry.download`, etc.).
+    #[serde(default)]
+    pub data_plane_max_objects: BTreeMap<String, u64>,
+    /// Previously accessed model repos / artifact buckets / checkpoint prefixes.
+    #[serde(default)]
+    pub known_artifacts: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +202,21 @@ pub struct BehaviorObservation {
     pub asn: String,
     pub user_agent: String,
     pub api_action: String,
+    /// Number of distinct objects/repos downloaded in this data-plane window (catches low-byte model code theft).
+    #[serde(default)]
+    pub data_plane_objects_accessed: u64,
+    /// Optional target artifact / repo / bucket prefix (e.g. `repo:gemini-4-hydrogen`).
+    #[serde(default)]
+    pub target_artifact: Option<String>,
+    /// True iff the calling device presented a compliant MDM/TPM/Secure-Enclave attestation.
+    #[serde(default = "default_true")]
+    pub device_attested: bool,
+    /// True iff the source ASN belongs to the corporate network / approved VPC-SC egress.
+    #[serde(default = "default_true")]
+    pub corporate_asn: bool,
+    /// True iff geo/velocity analysis flagged impossible travel for this session.
+    #[serde(default)]
+    pub impossible_travel: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -184,8 +224,12 @@ pub struct GraphWeightedDrift {
     pub identity: String,
     pub drifted_dimensions: Vec<String>,
     pub hops_to_tier0: Option<usize>,
-    /// Drift on a principal 1 hop from Tier-0 strictly outranks drift on a leaf.
+    /// Drift on a principal 1 hop from Tier-0 / AI_IP_CROWN_JEWEL strictly outranks drift on a leaf.
     pub priority_score: u64,
+    /// True when a hard posture or data-plane anomaly fired (`non_corporate_asn`, `unattested_device`,
+    /// `impossible_travel`, or `data_plane_object_burst`), feeding Cedar v4.1 D2+D8 CAEP revocation.
+    #[serde(default)]
+    pub hard_posture_anomaly: bool,
 }
 
 impl IdentityBehaviorBaseline {
@@ -195,6 +239,15 @@ impl IdentityBehaviorBaseline {
         self.asns.insert(obs.asn.clone());
         self.user_agents.insert(obs.user_agent.clone());
         self.api_actions.insert(obs.api_action.clone());
+        if obs.data_plane_objects_accessed > 0 && is_data_plane_read_action(&obs.api_action) {
+            self.data_plane_max_objects
+                .entry(obs.api_action.clone())
+                .and_modify(|max| *max = (*max).max(obs.data_plane_objects_accessed))
+                .or_insert(obs.data_plane_objects_accessed);
+        }
+        if let Some(art) = &obs.target_artifact {
+            self.known_artifacts.insert(art.clone());
+        }
     }
 
     pub fn score_drift(
@@ -218,6 +271,35 @@ impl IdentityBehaviorBaseline {
         if !self.api_actions.contains(&obs.api_action) {
             drifted.push("api_set".to_string());
         }
+        let mut hard_posture_anomaly = false;
+        if !obs.device_attested {
+            drifted.push("unattested_device".to_string());
+            hard_posture_anomaly = true;
+        }
+        if !obs.corporate_asn {
+            drifted.push("non_corporate_asn".to_string());
+            hard_posture_anomaly = true;
+        }
+        if obs.impossible_travel {
+            drifted.push("impossible_travel".to_string());
+            hard_posture_anomaly = true;
+        }
+        if is_data_plane_read_action(&obs.api_action) && obs.data_plane_objects_accessed > 0 {
+            let baseline_max = self
+                .data_plane_max_objects
+                .get(&obs.api_action)
+                .copied()
+                .unwrap_or(0);
+            if obs.data_plane_objects_accessed > baseline_max {
+                drifted.push("data_plane_object_burst".to_string());
+                hard_posture_anomaly = true;
+            }
+            if let Some(art) = &obs.target_artifact {
+                if !self.known_artifacts.contains(art) {
+                    drifted.push("new_sensitive_artifact".to_string());
+                }
+            }
+        }
         if drifted.is_empty() {
             return None;
         }
@@ -229,12 +311,18 @@ impl IdentityBehaviorBaseline {
             Some(h) => 20u64.saturating_sub(h as u64).max(5),
             None => 2,
         };
-        let priority_score = proximity_weight * (drifted.len() as u64);
+        let posture_bonus = if hard_posture_anomaly {
+            proximity_weight
+        } else {
+            0
+        };
+        let priority_score = proximity_weight * (drifted.len() as u64) + posture_bonus;
         Some(GraphWeightedDrift {
             identity: obs.identity.clone(),
             drifted_dimensions: drifted,
             hops_to_tier0,
             priority_score,
+            hard_posture_anomaly,
         })
     }
 }

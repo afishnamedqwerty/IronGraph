@@ -9,8 +9,9 @@ pub use conformance::{
     ProducerFrontier, ScheduledCollection,
 };
 pub use dark::{
-    compute_completeness_metrics, CompletenessMetrics, DarkIdentityCase, DarkIdentityState,
-    OperatorOverride,
+    compute_completeness_metrics, reconcile_egress_dns_witness, reconcile_idp_org_sandboxes,
+    CompletenessMetrics, DarkIdentityCase, DarkIdentityState, EgressDnsWitness, FederatedCloudEnv,
+    OperatorOverride, UnmonitoredSandboxFinding,
 };
 use irongraph_esr::{Registry, Role};
 use ring::signature::{UnparsedPublicKey, ED25519};
@@ -126,12 +127,74 @@ pub struct Producer {
     pub max_age_s: i64,
     pub canary_sla_s: i64,
 }
+/// v5.1 Stratified Sink Taxonomy: separates infrastructure roots of trust (`Tier0ControlPlane`)
+/// from confidentiality/integrity crown jewels reachable via read-only `DATA_ACCESS` (`HighValueAsset`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(tag = "tier", content = "class", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SinkTier {
+    /// Infrastructure roots of trust (KMS, IdP Admin, Prod CI Signing, `irongraph-t0`).
+    Tier0ControlPlane,
+    /// Confidentiality/integrity crown jewels reachable via read-only `DATA_ACCESS`.
+    HighValueAsset(HvaClass),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum HvaClass {
+    /// Model code, eval harnesses, weights, checkpoints (non-prod sandboxes NEVER exempt).
+    AiModelIp,
+    /// Customer PII, PHI, PCI warehouses.
+    RegulatedPii,
+    /// Core product & cryptographic repositories.
+    SourceCode,
+    /// Treasury, M&A, billing ledgers.
+    Financial,
+    /// Organization-defined crown jewel class.
+    Custom(String),
+}
+
+/// Cloud-transcript-measured perimeter enforcement reference (AWS Org SCP / GCP VPC-SC / Azure Private Link).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnforcedPerimeterRef {
+    pub perimeter_id: String,
+    /// Must equal `"ENFORCED"` (dry-run / audit-only mode fails closed).
+    pub enforcement_mode: String,
+    pub external_public_api_blocked: bool,
+    pub egress_cross_org_blocked: bool,
+    pub verified_at: i64,
+    /// True iff backed by an `Authoritative` cloud collector `ApiTranscript` checkpoint.
+    pub authoritative: bool,
+}
+
+impl EnforcedPerimeterRef {
+    pub fn is_enforced_verified(&self) -> bool {
+        !self.perimeter_id.trim().is_empty()
+            && self.enforcement_mode == "ENFORCED"
+            && self.external_public_api_blocked
+            && self.egress_cross_org_blocked
+            && self.authoritative
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub role: Role,
     #[serde(default)]
     pub tier0: bool,
+    /// v5.1 Generalized stratified sink tier (`Tier0ControlPlane` or `HighValueAsset(HvaClass)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink_tier: Option<SinkTier>,
+    /// Deprecated v5.0 alias: maps to `Some(SinkTier::HighValueAsset(HvaClass::AiModelIp))` when `sink_tier` is `None`.
+    #[serde(default)]
+    pub ai_ip_crown_jewel: bool,
+    /// v5.1 Cloud-transcript-verified perimeter enforcement state for this node/environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforced_perimeter: Option<EnforcedPerimeterRef>,
+    /// Legacy optional perimeter ID string (informational only; does NOT satisfy `enforced_perimeter_verified`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpc_sc_perimeter: Option<String>,
     #[serde(default)]
     pub environment: Option<String>,
     #[serde(default)]
@@ -146,6 +209,63 @@ pub struct Node {
     pub expires_at: Option<i64>,
     #[serde(default)]
     pub terminated: bool,
+}
+
+impl Node {
+    /// Resolve canonical v5.1 `SinkTier` (honoring legacy `tier0` and deprecated `ai_ip_crown_jewel`).
+    pub fn effective_sink_tier(&self) -> Option<SinkTier> {
+        if self.tier0 {
+            Some(SinkTier::Tier0ControlPlane)
+        } else if let Some(tier) = &self.sink_tier {
+            Some(tier.clone())
+        } else if self.ai_ip_crown_jewel {
+            Some(SinkTier::HighValueAsset(HvaClass::AiModelIp))
+        } else {
+            None
+        }
+    }
+
+    /// True strictly for infrastructure roots of trust (`Tier0ControlPlane` — feeds `TRE` & `Tier0_Effective`).
+    pub fn is_tier0_control_plane(&self) -> bool {
+        matches!(
+            self.effective_sink_tier(),
+            Some(SinkTier::Tier0ControlPlane)
+        )
+    }
+
+    /// True strictly for `HighValueAsset(_)` crown jewels (feeds `TRE_HVA` & read-only `DATA_ACCESS` reach).
+    pub fn is_high_value_asset(&self) -> bool {
+        matches!(
+            self.effective_sink_tier(),
+            Some(SinkTier::HighValueAsset(_))
+        )
+    }
+
+    /// True if this node is any Stage B protected sink (`Tier0ControlPlane` OR `HighValueAsset(_)`).
+    pub fn is_protected_sink(&self) -> bool {
+        self.effective_sink_tier().is_some()
+    }
+
+    /// True iff this node has a live, `Authoritative`, `"ENFORCED"` cloud perimeter blocking external
+    /// public API access and cross-org egress (never satisfied by dry-run or local enrollment flags).
+    pub fn enforced_perimeter_verified(&self) -> bool {
+        self.enforced_perimeter
+            .as_ref()
+            .is_some_and(EnforcedPerimeterRef::is_enforced_verified)
+    }
+
+    /// Canonical sink classification label for reporting, routing, and D2/D8 escalation.
+    pub fn sink_tier_label(&self) -> Option<&'static str> {
+        match self.effective_sink_tier() {
+            Some(SinkTier::Tier0ControlPlane) => Some("TIER0_CONTROL_PLANE"),
+            Some(SinkTier::HighValueAsset(HvaClass::AiModelIp)) => Some("HVA_AI_MODEL_IP"),
+            Some(SinkTier::HighValueAsset(HvaClass::RegulatedPii)) => Some("HVA_REGULATED_PII"),
+            Some(SinkTier::HighValueAsset(HvaClass::SourceCode)) => Some("HVA_SOURCE_CODE"),
+            Some(SinkTier::HighValueAsset(HvaClass::Financial)) => Some("HVA_FINANCIAL"),
+            Some(SinkTier::HighValueAsset(HvaClass::Custom(_))) => Some("HVA_CUSTOM"),
+            None => None,
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Credential {
@@ -1149,7 +1269,8 @@ pub fn canonicalize_secret_material(format: &str, raw: &[u8]) -> Result<Vec<u8>>
     }
 }
 
-/// Local-only exact byte equality for high-entropy material. No plaintext or raw hash crosses the wire.
+/// Local-only exact byte equality for high-entropy material (`v1`, version-scoped).
+/// No plaintext or raw hash crosses the wire.
 pub fn fingerprint(
     key: &[u8; 32],
     tenant: &str,
@@ -1168,4 +1289,37 @@ pub fn fingerprint(
         mac.update(part);
     }
     Ok(mac.finalize().into_bytes().into())
+}
+
+/// Cross-account, format-agnostic Zero-Knowledge secret fingerprint (`irongraph.fingerprint.v2`).
+/// Per-format canonicalizers run BEFORE hashing, while `format`, `provider`, `account`, and `version`
+/// are deliberately omitted from the HMAC preimage so Vault KV (`API_KEY`) vs. endpoint (`PAT`)
+/// format-tag drift never breaks cross-account `COPIED_OUT` equality while preserving tenant isolation.
+pub fn fingerprint_v2(
+    key: &[u8; 32],
+    tenant: &str,
+    format: &str,
+    material: &[u8],
+) -> Result<[u8; 32]> {
+    use hmac::{Hmac, Mac};
+    ensure!(id(tenant), "ineligible fingerprint");
+    let canonical = canonicalize_secret_material(format, material)?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)?;
+    mac.update(b"irongraph.fingerprint.v2");
+    for part in [tenant.as_bytes(), canonical.as_slice()] {
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part);
+    }
+    Ok(mac.finalize().into_bytes().into())
+}
+
+/// Mixed-Version Fleet Guard (Revision I §1.3): during rolling `v1 → v2` collector upgrades,
+/// cross-version `COPIED_OUT` equality joins MUST downgrade to `ConnectorAssurance::Advisory`
+/// rather than silently reporting zero sprawl.
+pub fn fingerprint_join_assurance(observed_versions: &BTreeSet<u8>) -> ConnectorAssurance {
+    if observed_versions.len() > 1 {
+        ConnectorAssurance::Advisory
+    } else {
+        ConnectorAssurance::Authoritative
+    }
 }

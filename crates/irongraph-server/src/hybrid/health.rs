@@ -26,6 +26,10 @@ pub struct Health {
     pub incremental_revision: i64,
     pub oracle_divergences: u64,
     pub trust_epoch: i64,
+    /// `irongraph_hybrid_tre_bp`: strictly over `SinkTier::Tier0ControlPlane` sinks (-1 when unknown/stale).
+    pub tre_bp: i64,
+    /// `irongraph_hybrid_tre_hva_unprotected_bp`: basis points of `HighValueAsset` readers lacking C3+M3+Perimeter.
+    pub tre_hva_unprotected_bp: i64,
     pub failures: BTreeSet<String>,
     pub shadow_only: bool,
 }
@@ -61,6 +65,8 @@ impl Health {
             ("incremental_revision", self.incremental_revision),
             ("oracle_divergences", self.oracle_divergences as i64),
             ("trust_epoch", self.trust_epoch),
+            ("tre_bp", self.tre_bp),
+            ("tre_hva_unprotected_bp", self.tre_hva_unprotected_bp),
             ("integrity_faults", self.failures.len() as i64),
         ] {
             text.push_str(&format!(
@@ -225,7 +231,13 @@ impl Journal {
         let (incremental_revision, oracle_divergences) = self
             .cache
             .lock()
-            .map(|c| (c.incremental_revision, c.oracle_divergences))
+            .map(|c| {
+                (
+                    c.incremental_revision,
+                    c.oracle_divergences
+                        .load(std::sync::atomic::Ordering::Acquire),
+                )
+            })
             .unwrap_or((0, 0));
         let trust_epoch: i64 = tx.query_row(
             "SELECT COALESCE(MAX(epoch), 0) FROM trust_epochs",
@@ -277,6 +289,8 @@ impl Journal {
                 .filter(|f| !f.starts_with("MISSING_CHECKPOINT:"))
                 .cloned(),
         );
+        let mut tre_bp = -1i64;
+        let mut tre_hva_unprotected_bp = 0i64;
         if let Some(at) = watermark {
             let view = View::replay(&self.registry, &self.trust, &rows, at);
             let mut scopes: BTreeSet<_> = view
@@ -288,11 +302,13 @@ impl Journal {
                 scopes.insert(None);
             }
             for scope in scopes {
-                failures.extend(
-                    Projection::new(&self.registry, &self.trust, &view, scope)
-                        .assess()
-                        .faults,
-                );
+                let assess = Projection::new(&self.registry, &self.trust, &view, scope).assess();
+                if let Some(bp) = assess.exposure.exact_bp {
+                    tre_bp = tre_bp.max(bp as i64);
+                }
+                tre_hva_unprotected_bp =
+                    tre_hva_unprotected_bp.max(assess.hva_exposure.unprotected_bp as i64);
+                failures.extend(assess.faults);
             }
         }
         let pending_cases = tx.query_row(
@@ -335,6 +351,8 @@ impl Journal {
             incremental_revision,
             oracle_divergences,
             trust_epoch,
+            tre_bp,
+            tre_hva_unprotected_bp,
             failures,
             shadow_only: true,
         })

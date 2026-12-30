@@ -31,13 +31,33 @@ pub struct Cut {
     pub cost: i64,
     pub actions: BTreeMap<String, String>,
 }
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct HvaExposure {
+    /// Principals with a confirmed Stage B path (including read-only `DATA_ACCESS`) to any `HighValueAsset(_)`.
+    pub total_readers: usize,
+    /// Readers lacking full `(C3 hardware-bound + M3 mediation + cloud-enforced perimeter)` posture.
+    pub unprotected_readers: usize,
+    /// `irongraph_hybrid_tre_hva_unprotected_bp`: basis points of HVA readers lacking full C3+M3+Perimeter posture.
+    pub unprotected_bp: usize,
+    /// `HighValueAsset(_)` sinks lacking a fresh, `Authoritative`, `"ENFORCED"` cloud perimeter (`P1 HVA_PERIMETER_EXPOSED`).
+    pub perimeter_exposed_sinks: BTreeSet<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Assessment {
     pub context: Option<String>,
+    /// Stage B shortest-path witnesses strictly to `SinkTier::Tier0ControlPlane` sinks (zero HVA dilution).
     pub witnesses: BTreeMap<String, BTreeMap<String, Witness>>,
+    /// Stratified Stage B shortest-path witnesses strictly to `SinkTier::HighValueAsset(_)` sinks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hva_witnesses: BTreeMap<String, BTreeMap<String, Witness>>,
     pub possible: BTreeSet<String>,
     pub impacts: BTreeSet<(String, String, String)>,
+    /// `TRE`: strictly over `SinkTier::Tier0ControlPlane` sinks.
     pub exposure: Exposure,
+    /// `TRE_HVA`: stratified exposure over `SinkTier::HighValueAsset(_)` sinks.
+    #[serde(default)]
+    pub hva_exposure: HvaExposure,
     pub tre_a: AgentExposure,
     pub standing: Standing,
     pub covered_through: Option<i64>,
@@ -100,6 +120,17 @@ impl<'a> Projection<'a> {
             let cost = match self.registry.rule(&c.kind) {
                 Some(rule) => match rule.cost {
                     Some(n) => n,
+                    // v5.1 Revision I: elevate `DATA_ACCESS` (`CAN_ACCESS_RESOURCE`, `hop_cost = 1`)
+                    // exclusively on edges terminating at `SinkTier::HighValueAsset(_)` sinks.
+                    None if rule.class == "DATA_ACCESS"
+                        && self
+                            .trust
+                            .nodes
+                            .get(&c.to)
+                            .is_some_and(irongraph_lineage::Node::is_high_value_asset) =>
+                    {
+                        1
+                    }
                     None => continue,
                 },
                 None if overlay => 1,
@@ -166,24 +197,37 @@ impl<'a> Projection<'a> {
         let overlay = self.adjacency(true);
         let mut possible = BTreeSet::new();
         let mut witnesses = BTreeMap::new();
+        let mut hva_witnesses = BTreeMap::new();
+        let mut hva_perimeter_exposed = BTreeSet::new();
         let mut impacts = BTreeSet::new();
         for (sink, n) in &self.trust.nodes {
-            if !n.tier0 {
-                continue;
-            }
-            for (source, path) in Self::paths(&confirmed, sink) {
-                if &source != sink {
-                    witnesses
-                        .entry(source)
-                        .or_insert_with(BTreeMap::new)
-                        .insert(sink.clone(), path);
+            if n.is_tier0_control_plane() {
+                for (source, path) in Self::paths(&confirmed, sink) {
+                    if &source != sink {
+                        witnesses
+                            .entry(source)
+                            .or_insert_with(BTreeMap::new)
+                            .insert(sink.clone(), path);
+                    }
+                }
+                possible.extend(
+                    Self::paths(&overlay, sink)
+                        .into_keys()
+                        .filter(|k| k != sink),
+                );
+            } else if n.is_high_value_asset() {
+                if !n.enforced_perimeter_verified() {
+                    hva_perimeter_exposed.insert(sink.clone());
+                }
+                for (source, path) in Self::paths(&confirmed, sink) {
+                    if &source != sink {
+                        hva_witnesses
+                            .entry(source)
+                            .or_insert_with(BTreeMap::new)
+                            .insert(sink.clone(), path);
+                    }
                 }
             }
-            possible.extend(
-                Self::paths(&overlay, sink)
-                    .into_keys()
-                    .filter(|k| k != sink),
-            );
         }
         for f in self.active.values() {
             let c = &f.change;
@@ -201,7 +245,7 @@ impl<'a> Projection<'a> {
             }
         }
         let mut faults = self.view.faults.clone();
-        if !self.trust.nodes.values().any(|n| n.tier0) {
+        if !self.trust.nodes.values().any(|n| n.is_protected_sink()) {
             faults.insert("NO_TIER0_INVENTORY".into());
         }
         if self.context.is_none()
@@ -244,7 +288,7 @@ impl<'a> Projection<'a> {
             for (k, assigned) in covered_kinds {
                 let rule = self.registry.rule(k).unwrap();
                 for (id, node) in &self.trust.nodes {
-                    if !node.tier0
+                    if !node.is_protected_sink()
                         && rule.from.accepts(node.role)
                         && !assigned.contains(id.as_str())
                     {
@@ -267,7 +311,7 @@ impl<'a> Projection<'a> {
                         continue;
                     }
                     for (id, node) in &self.trust.nodes {
-                        if !node.tier0
+                        if !node.is_protected_sink()
                             && rule.from.accepts(node.role)
                             && !self
                                 .view
@@ -312,7 +356,7 @@ impl<'a> Projection<'a> {
         let mut reached = 0;
         let mut unknown = 0;
         for (id, n) in &self.trust.nodes {
-            if !n.role.eligible() || n.tier0 {
+            if !n.role.eligible() || n.is_protected_sink() {
                 continue;
             }
             eligible += 1;
@@ -357,6 +401,41 @@ impl<'a> Projection<'a> {
             exact_bp,
             unknown_reason,
         };
+        let mut hva_total_readers = 0usize;
+        let mut hva_unprotected_readers = 0usize;
+        for (reader_id, sinks_map) in &hva_witnesses {
+            let reader_node = self.view.node_for(self.trust, reader_id);
+            if reader_node
+                .as_ref()
+                .is_some_and(|n| !n.role.eligible() || n.is_protected_sink())
+            {
+                continue;
+            }
+            hva_total_readers += 1;
+            let has_c3_m3 = reader_node.is_some_and(|n| {
+                n.credential == Some(irongraph_lineage::Credential::C3)
+                    && n.mediation == Some(irongraph_lineage::Mediation::M3)
+            });
+            let all_sinks_perimeter_ok = sinks_map.keys().all(|s| {
+                self.trust
+                    .nodes
+                    .get(s)
+                    .is_some_and(irongraph_lineage::Node::enforced_perimeter_verified)
+            });
+            if !(has_c3_m3 && all_sinks_perimeter_ok) {
+                hva_unprotected_readers += 1;
+            }
+        }
+        let hva_exposure = HvaExposure {
+            total_readers: hva_total_readers,
+            unprotected_readers: hva_unprotected_readers,
+            unprotected_bp: if hva_total_readers == 0 {
+                0
+            } else {
+                (hva_unprotected_readers * 10000) / hva_total_readers
+            },
+            perimeter_exposed_sinks: hva_perimeter_exposed,
+        };
         let tre_a = self.agent_exposure(&witnesses, &possible, &faults, &degraded_nodes);
         let standing = self.standing(&possible);
         let migration = self.migration(&witnesses);
@@ -366,6 +445,8 @@ impl<'a> Projection<'a> {
             migration,
             covered_through: self.view.covered_through(self.trust),
             context: self.context.map(str::to_owned),
+            hva_witnesses,
+            hva_exposure,
             witnesses,
             possible,
             impacts,
@@ -380,7 +461,10 @@ impl<'a> Projection<'a> {
     pub fn cut(&self, entries: &BTreeSet<String>) -> Result<Cut> {
         ensure!(!entries.is_empty(), "no cut sources");
         let nodes = &self.trust.nodes;
-        ensure!(nodes.values().any(|n| n.tier0), "no sinks");
+        ensure!(
+            nodes.values().any(|n| n.is_tier0_control_plane()),
+            "no sinks"
+        );
         let index: BTreeMap<_, _> = nodes
             .keys()
             .enumerate()
@@ -410,7 +494,7 @@ impl<'a> Projection<'a> {
         for entry in entries {
             let n = nodes.get(entry).context("unknown entry")?;
             ensure!(
-                !n.tier0
+                !n.is_protected_sink()
                     && (n.role.eligible()
                         || n.role == Role::UntrustedContentSource
                         || n.role == Role::Runtime),
@@ -419,7 +503,7 @@ impl<'a> Projection<'a> {
             flow.add_edge(0, index[entry], inf, None);
         }
         for (id, n) in nodes {
-            if n.tier0 {
+            if n.is_tier0_control_plane() {
                 flow.add_edge(index[id], 1, inf, None)
             }
         }
@@ -449,7 +533,7 @@ impl<'a> Projection<'a> {
             .trust
             .nodes
             .iter()
-            .filter(|(_, n)| n.tier0)
+            .filter(|(_, n)| n.is_tier0_control_plane())
             .map(|(id, _)| id.clone())
             .collect();
         // Count observed legitimate `CONSUMED_BY` usages strictly from ATTRIBUTED & GOVERNED

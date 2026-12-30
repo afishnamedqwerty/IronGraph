@@ -63,7 +63,7 @@ Rather than shipping a generic cloud-hosted prompt wrapper, IronGraph includes a
 |---|---|---|
 | **Tier 1** | `00_onboard_enterprise_tier1.py` | Onboards the org's own closed incident history (JSONL), fits `enterprise_structural_profile.json` (graph topology statistics & empirical `TP`/`BP`/`FP` base rates), and holds out temporal validation anchors |
 | **Tier 2** | `02_generate_tier2_purple_team.py` | Generates golden purple-team calibration campaigns spanning multi-hop IAM, OAuth consent, CI/CD secret sprawl, and agentic MCP escalation chains |
-| **Tier 3** | `03_generate_tier3_counterfactuals.py` | Generates **8-arm interventional counterfactual families** (e.g., flipping a single `CAN_ASSUME_ROLE` edge, collector freshness flag, or mediation class `M0 → M3` while holding surface text constant) so the model learns genuine causal graph reasoning instead of keyword shortcuts; drops any example failing internal verifiers (`dropped_unverified == 0`) |
+| **Tier 3** | `03_generate_tier3_counterfactuals.py` | Generates **8-arm interventional counterfactual families** — including the mandatory **`HVA_DATA_EXFIL`** 8-arm family flipping `device_attested`, `corporate_asn`, `sink_tier`, and `enforced_perimeter` at fixed surface text so the model learns to propose `EmitCaepSessionRevoked` under `D2 + D8` without `D1` (`dropped_unverified == 0`) |
 | **Tier 4** | `04_generate_tier4_adversarial_content.py` | Generates adversarial prompt-injection payloads embedded in attacker-writable fields (commit messages, PR descriptions, Slack/Jira text, user agents) to harden the **Quarantined Summarizer** (`secgraph-summarizer`) |
 | **Tier 5** | `05_generate_tier5_ingestion_faults.py` | Covers all **16 ingestion integrity fault codes** (`STREAM_GAP`, `CONFLICTING_DELIVERY`, `COLLECTOR_KIND_MISMATCH`, `ADVISORY` downgrade, stale checkpoints, etc.) so the reasoner learns to emit `INDETERMINATE` and never falsely clear an alert when collector coverage is broken |
 
@@ -105,9 +105,11 @@ TINKER_MODE="" bash causal_factory/run_enterprise_factory.sh \
 
 ## 3. Gate 0 Contract Parity & Physically Isolated Self-Hosted SGLang Pools
 
-### Mandatory Gate 0 Compatibility Check
+### Mandatory Gate 0 Contract Parity & OpenSSF Model Signing (OMS) v1.0 Supply-Chain Check
 
-No newly fine-tuned checkpoint may enter production until **`gate0-check`** verifies an exact match between its `training_manifest.yaml` and the live server's [contracts/manifest.yaml](../contracts/manifest.yaml) (OCSF schema, ESR digest, collector models, freshness registry, AWF registry, Tier-0 registry, payload schema, tool API, prompt version, verdict schema, and Cedar bundle):
+No newly fine-tuned checkpoint or Tinker LoRA adapter may enter production until **`gate0-check`** verifies:
+1. Exact manifest match (`ExactMatch`) between `training_manifest.yaml` and live [contracts/manifest.yaml](../contracts/manifest.yaml).
+2. **OMS v1.0 Detached Cryptographic Signature & `safetensors`-Only Zero-Pickle Ban (`verify_oms_model_supply_chain`, `--oms-bundle`, `--oms-pub-key-hex`)**: Verifies the detached OMS v1.0 signature over the file manifest & LoRA digest, bans all `.bin`/`.pt`/`.pth`/`.pkl` artifacts (`--load-format safetensors` pinned in both `launch_verdict.sh` and `launch_summarizer.sh`), enforces immutable OCI `@sha256:` image digests, and confirms Tinker air-gapped `modelscan` + quarantine passage:
 
 ```bash
 target/release/irongraph-server gate0-check \
@@ -122,8 +124,8 @@ IronGraph enforces **CaMeL-style structural model separation** across two dedica
 
 | Pool | Launcher Script | Port & GPU Taint | Responsibilities & Hard Constraints |
 |---|---|---|---|
-| **Pool 1 — Privileged Verdict Reasoner** | [deploy/sglang/launch_verdict.sh](../deploy/sglang/launch_verdict.sh) | `:30000` (`gpu-pool=secgraph-verdict`) | Serves `inkling-2-mini-secgraph` (`262144` context, `--grammar-backend xgrammar` constrained JSON decoding, `--reasoning-parser`, `--tool-call-parser`, SPIFFE mTLS). Sees **strictly positional aliases** (`N01..N99`, `G01..G99`, `E01..E99`, `V01..V32`) and sanitized summaries — never raw attacker text. |
-| **Pool 2 — Quarantined Summarizer** | [deploy/sglang/launch_summarizer.sh](../deploy/sglang/launch_summarizer.sh) | `:30001` (`gpu-pool=secgraph-summarizer-quarantine`) | Serves `secgraph-summarizer` (`16384` context, `--grammar-backend xgrammar`). **ZERO tool definitions, ZERO verdict authority, ZERO Cedar/API egress.** Solely distills attacker-writable text fields into bounded schema-constrained summaries before enrichment. |
+| **Pool 1 — Privileged Verdict Reasoner** | [deploy/sglang/launch_verdict.sh](../deploy/sglang/launch_verdict.sh) | `:30000` (`gpu-pool=secgraph-verdict`) | Serves `inkling-2-mini-secgraph` (`--load-format safetensors`, tiered anti-sponge token caps: `<= 32k` routine / `262k` reserved for P1 `Tier0ControlPlane`/`HighValueAsset` via `select_sglang_context_cap`, `--grammar-backend xgrammar`, SPIFFE mTLS). Sees **strictly positional aliases** (`N01..N99`, `G01..G99`, `E01..E99`, `V01..V32`) and `UNTRUSTED_TEXT`-tagged summaries. |
+| **Pool 2 — Quarantined Summarizer** | [deploy/sglang/launch_summarizer.sh](../deploy/sglang/launch_summarizer.sh) | `:30001` (`gpu-pool=secgraph-summarizer-quarantine`) | Serves `secgraph-summarizer` (`--load-format safetensors`, `16384` context, `xgrammar`). **ZERO tool definitions, ZERO verdict authority, ZERO Cedar/API egress.** Tags every emitted field with immutable `epistemic_trust: "UNTRUSTED_TEXT"` (`tag_untrusted_summarizer_output`) so attacker text can never refute hard posture/graph contradictions. |
 
 ---
 
@@ -162,11 +164,12 @@ IronGraph **never** lets an LLM declare its own confidence score:
 2. **Live SQLite-Persisted Hierarchical Bayesian + Isotonic Calibrator (`crates/irongraph-calibrator/`)**:
    - Wired directly into the v3 triage hot path ([triage.rs](../crates/irongraph-server/src/hybrid/triage.rs) + `Journal::load_v3_calibrator` in [governance_epoch.rs](../crates/irongraph-server/src/hybrid/governance_epoch.rs)), IronGraph loads the persisted `HierarchicalBayesianCalibrator` (`v3_calibrator_state`) and computes `score_log_odds` strictly **outside** the LLM from the model's `triage_class`, graph/coverage signals, and historical adjudicated outcomes.
    - Automatically selects **Regime 1** (Hierarchical Bayesian Beta-Binomial shrinkage when verified sample count is low) or **Regime 2** (PAVA Isotonic Regression with Wilson lower/upper credible bounds once sufficient live labels accrue), recording `raw_pooled_log_odds`, `calibration_regime`, `calibrator_score_bp` (`0..=10000`), and `calibrator_ci_width_bp` directly onto every `V3TriageRecord` in the WORM ledger.
+   - **Automated Post-Deployment Calibration-Decay Circuit Breaker (`evaluate_calibration_decay`)**: Tracks rolling 14-day ECE, Brier score, Wilson CI width, and Jensen-Shannon base-rate divergence against Tier-1 priors; any breach automatically flags `demote_to_shadow = true` (`OBSERVE_ONLY_SHADOW` / `P1 CALIBRATOR_DRIFT_DEMOTION`) until `POST /v3/calibrator/refit` passes verification.
 3. **Unified v3 Authenticated Two-Person Adjudication (`POST /v3/feedback/submit` → `POST /v3/feedback/confirm` → `POST /v3/calibrator/refit`)**:
    - Human SOC analysts submit adjudicated labels for shadow verdicts via **`POST /v3/feedback/submit`** (persisted in SQLite `v3_feedback`), confirm them via **`POST /v3/feedback/confirm`**, and trigger live recalibration via **`POST /v3/calibrator/refit`** (updating `v3_calibrator_state` atomically with zero server restart; NGINX mTLS ingress configured in [nginx.conf.example](../deploy/production/nginx.conf.example)).
    - `confirm` enforces an **authenticated two-person rule** bound to transport-derived credentials (`AuthenticatedPrincipal`): the confirming caller must hold both a **distinct authenticated principal AND a distinct role-group** from the submitting analyst — preventing self-confirmation or spoofed `analyst_id` headers.
-4. **Durable 5-Minute Action Velocity Enforcement (`v3_action_velocity`)**:
-   - Before Cedar v4.1 evaluates any proposed autonomous action, `Journal::count_v3_velocity_5m` reads the persisted sliding 5-minute action counters from SQLite `v3_action_velocity` to populate `partition_actions_5m` and `global_actions_5m` — and `Journal::record_v3_action_velocity` durably logs every permitted execution so velocity ceilings survive process restarts and cannot be bypassed via crash/restart loops.
+4. **Durable Tier-Reserved Action Velocity & 15-Min CAEP Cooldown (`v3_action_velocity`)**:
+   - `Journal::count_v3_velocity_5m` populates `partition_actions_5m` and `global_actions_5m`; `check_tier_reserved_velocity` isolates `p1_tier0_hva_reserve_5m` from `standard_sandbox_budget_5m` so low-privilege bursts cannot exhaust P1 containment ceilings; `is_caep_cooldown_active_15m` prevents holiday-travel revocation loops.
 
 ---
 
@@ -185,17 +188,18 @@ Evaluated by `HybridPdp` ([crates/irongraph-cedar/src/hybrid.rs](../crates/irong
 | `RevokePubliclyExposedCredential` | `ProductionTriageFleet` | Deterministic (`trigger_d6d_public` / leak) | `action_target_verified`, `effect_scope_verified`, non-Tier-0 target |
 | `InvokeKillSwitchInstance` | `ProductionTriageFleet` | `>= 9500 bp`, CI `<= 600 bp` | `kill_scope == "INSTANCE"`, `trigger_d7`, non-Tier-0 target |
 | `InvokeKillSwitchClass` | `ProductionTriageFleet` | `>= 9500 bp`, CI `<= 600 bp` | `kill_scope == "CLASS"`, `trigger_d7`, non-Tier-0 target |
-| `ThrottleIntegrationEgress`, `EmitCaepSessionRevoked`, `RevokeOAuthClient` | `ProductionTriageFleet` | `>= 9400 bp`, CI `<= 1000 bp` | `trigger_d1`, fresh coverage, non-Tier-0 target |
-| `AutoCloseSituation` | `ProductionTriageFleet` | `>= 9500 bp`, CI `<= 800 bp` | `model_triage_class_benign`, `reach_status == "UNREACHABLE"`, `trust_edge_age_hours >= 72`, zero D6/D7/canary/probationary triggers |
+| `ThrottleIntegrationEgress`, `EmitCaepSessionRevoked`, `RevokeOAuthClient` | `ProductionTriageFleet` | `>= 9400 bp`, CI `<= 1000 bp` | `trigger_d1` / `d6a` / `d7`, fresh coverage, non-Tier-0 target |
+| **`EmitCaepSessionRevoked` (Rule 5b — D2+D8 Holiday Containment)** | `ProductionTriageFleet` | `>= 8500 bp`, CI `<= 1800 bp` *(or deterministic cryptographic `unattested && external` bypass)* | `trigger_d2 && trigger_d8 && hard_behavioral_posture_anomaly && target_standard_employee_session && !caep_cooldown_active_15m && REACHABLE_WITHIN_HORIZON`, non-break-glass target (`< 5 s` FIDO2+MDM re-auth) |
+| `AutoCloseSituation` | `ProductionTriageFleet` | `>= 9500 bp`, CI `<= 800 bp` | `model_triage_class_benign`, `reach_status == "UNREACHABLE"`, `trust_edge_age_hours >= 72`, zero D2/D6/D7/D8/posture/canary/probationary triggers |
 | **`ExecuteTier0Playbook`**, **`InvokeKillSwitchFleet`** | **`Tier0BreakGlassQuorum` ONLY** | Human Quorum Only | Unconditionally **FORBIDDEN** to `ProductionTriageFleet`; requires `quorum_service_verified`, `quorum_distinct_signers >= 2`, `quorum_all_signers_tier0_ic`, and presigned reversible playbook |
 
 Every autonomous permit additionally requires: `coverage_complete`, `all_relevant_sources_fresh`, `!open_d4_in_region`, `min_evidence_collector_age_days >= 30`, `autonomy_evidence_passed`, and active partition + global 5-minute action velocity budgets (`partition_actions_5m < partition_action_budget_5m`, `global_actions_5m < global_action_ceiling_5m`).
 
 ### 2. Frontier Ensemble Cedar Bundle (`contracts/policies/gatehouse_ensemble_v4.cedar` — 8 Invariants)
 
-Evaluated by `FrontierEnsemblePdp` alongside out-of-band signed cognitive telemetry (`SignedCognitiveTelemetry`, `DepthSimplexSessionRatchet`, and `CollusionTracker` in [cognitive.rs](../crates/irongraph-server/src/hybrid/cognitive.rs)):
-- Blocks Retry-Until-Pass (`>= 3` denials/15m), Compaction Forcing (`>= 3` compactions/30m), Model 7 `DepthSimplex` divergence (`>= 7500 bp` / `>= 8000 bp`), any access to `Monitoring_Cedar_DepthSimplex_Canaries`, cyclic/`> 3` depth/non-human `act` chains, wildcard tools, non-monotonic capabilities, and `Tier0_ControlPlane` mutations without `fido2_quorum_count >= 2`.
-- Emits uniform opaque `GATEHOUSE_POLICY_DENIED` to agents while pinning full diagnostics to WORM.
+Evaluated by `FrontierEnsemblePdp` alongside out-of-band signed cognitive telemetry (`SignedCognitiveTelemetry`, formalized `DepthSimplexMode` Mode A self-hosted enclave vs. Mode B external proxy behavioral scoring `compute_mode_b_behavioral_anomaly_bp`, `DepthSimplexSessionRatchet`, cardinality-normalized `CollusionTracker`, and cross-session `SharedMemoryTaintTracker` in [cognitive.rs](../crates/irongraph-server/src/hybrid/cognitive.rs)):
+- Blocks Retry-Until-Pass (`>= 3` policy denials/15m — excluding downstream compiler/app errors), Swarm-Aware Compaction Forcing (`>= 3` compactions/30m strictly on privileged write sessions after untrusted ingestion), Model 7 `DepthSimplex` divergence (`>= 7500 bp` / `>= 8000 bp`), any access to `Monitoring_Cedar_DepthSimplex_Canaries`, cyclic/`> 3` depth/non-human `act` chains, wildcard tools, non-monotonic capabilities, and `Tier0_ControlPlane` mutations without `fido2_quorum_count >= 2`.
+- Emits uniform opaque `GATEHOUSE_POLICY_DENIED` to agents while pinning full diagnostics to WORM; continuously validated via the scheduled non-destructive red-team canary harness ([tests/live_redteam_canary.py](../tests/live_redteam_canary.py)).
 
 ### 3. Startup & CI Formal Policy Assurance (`verify-hybrid` + `verify-cedar`)
 

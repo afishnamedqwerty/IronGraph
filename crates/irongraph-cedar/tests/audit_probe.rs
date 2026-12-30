@@ -80,6 +80,10 @@ fn probe_a_scoped_fault_isolation_and_clean_checkpoint_recovery() -> Result<()> 
             Node {
                 role,
                 tier0,
+                sink_tier: None,
+                ai_ip_crown_jewel: false,
+                enforced_perimeter: None,
+                vpc_sc_perimeter: None,
                 environment: Some("prod".into()),
                 vault: false,
                 credential: None,
@@ -264,6 +268,10 @@ fn probe_b_versioned_producer_scoped_withdrawal_and_reobservation() -> Result<()
             Node {
                 role,
                 tier0,
+                sink_tier: None,
+                ai_ip_crown_jewel: false,
+                enforced_perimeter: None,
+                vpc_sc_perimeter: None,
                 environment: Some("prod".into()),
                 vault: false,
                 credential: None,

@@ -193,6 +193,10 @@ pub const FRONTIER_POLICIES: &str =
 pub struct FrontierEnsembleContext {
     pub session_policy_denials_15m: i64,
     pub session_compactions_30m: i64,
+    #[serde(default = "default_true_frontier")]
+    pub session_holds_privileged_write_grant: bool,
+    #[serde(default = "default_true_frontier")]
+    pub compaction_after_untrusted_ingest: bool,
     pub depth_simplex_anomaly_bp: i64,
     pub cot_depth_divergence_bp: i64,
     pub human_approval_grant_verified: bool,
@@ -203,6 +207,10 @@ pub struct FrontierEnsembleContext {
     pub explicit_tool_grant_verified: bool,
     pub capabilities_monotonic_subset: bool,
     pub fido2_quorum_count: i64,
+}
+
+fn default_true_frontier() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -621,6 +629,8 @@ mod tests {
         let clean = FrontierEnsembleContext {
             session_policy_denials_15m: 0,
             session_compactions_30m: 0,
+            session_holds_privileged_write_grant: true,
+            compaction_after_untrusted_ingest: true,
             depth_simplex_anomaly_bp: 1000,
             cot_depth_divergence_bp: 500,
             human_approval_grant_verified: false,
@@ -711,6 +721,138 @@ mod tests {
             )?
             .permitted
         );
+
+        // v5.1 Revision III §3.3: Swarm-Aware Compaction Forcing
+        let mut draft_worker = clean.clone();
+        draft_worker.session_compactions_30m = 5;
+        draft_worker.session_holds_privileged_write_grant = false;
+        draft_worker.compaction_after_untrusted_ingest = false;
+        assert!(
+            pdp.evaluate(
+                "swarm-worker-1",
+                "StateMutate",
+                "draft-bus",
+                &[],
+                &draft_worker
+            )?
+            .permitted
+        );
+        let mut priv_compact = clean;
+        priv_compact.session_compactions_30m = 3;
+        priv_compact.session_holds_privileged_write_grant = true;
+        priv_compact.compaction_after_untrusted_ingest = true;
+        assert!(
+            !pdp.evaluate(
+                "swarm-priv-1",
+                "StateMutate",
+                "prod-repo",
+                &[],
+                &priv_compact
+            )?
+            .permitted
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn d2_plus_d8_reversible_caep_session_revocation_boundaries() -> Result<()> {
+        let pdp = HybridPdp::load()?;
+        pdp.verify_policy_assurance()?;
+
+        let mut base: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/hybrid/shadow.json"))?;
+        base["trigger_d1"] = json!(false);
+        base["trigger_d6a"] = json!(false);
+        base["trigger_d6b"] = json!(false);
+        base["trigger_d6d_public"] = json!(false);
+        base["trigger_d7"] = json!(false);
+        base["trigger_d2"] = json!(true);
+        base["trigger_d8"] = json!(true);
+        base["hard_behavioral_posture_anomaly"] = json!(true);
+        base["cryptographic_unattested_external_posture"] = json!(false);
+        base["caep_cooldown_active_15m"] = json!(false);
+        base["target_standard_employee_session"] = json!(true);
+        base["reach_status"] = json!("REACHABLE_WITHIN_HORIZON");
+        base["model_triage_class_tp"] = json!(true);
+        base["calibrator_score_bp"] = json!(8500);
+        base["calibrator_ci_width_bp"] = json!(1800);
+        base["min_evidence_collector_age_days"] = json!(30);
+
+        // Positive: v5.1 dedicated reversible step-up floor (>=8500 bp, CI <=1800 bp) -> PERMIT
+        assert!(pdp.shadow(
+            "EmitCaepSessionRevoked",
+            "alice@corp",
+            Some(false),
+            base.clone()
+        )?);
+
+        // Positive: Regime-1 cold-start deterministic cryptographic bypass
+        let mut crypto_bypass = base.clone();
+        crypto_bypass["calibrator_score_bp"] = json!(7000);
+        crypto_bypass["calibrator_ci_width_bp"] = json!(2500);
+        crypto_bypass["cryptographic_unattested_external_posture"] = json!(true);
+        assert!(pdp.shadow(
+            "EmitCaepSessionRevoked",
+            "alice@corp",
+            Some(false),
+            crypto_bypass
+        )?);
+
+        // Negative: only EmitCaepSessionRevoked (NOT RevokeOAuthClient / permanent account deletion)
+        assert!(!pdp.shadow("RevokeOAuthClient", "alice@corp", Some(false), base.clone())?);
+
+        // Negative: Tier0_Effective / break-glass principal is unconditionally forbidden
+        assert!(!pdp.shadow(
+            "EmitCaepSessionRevoked",
+            "breakglass-admin",
+            Some(true),
+            base.clone()
+        )?);
+
+        // Boundary vetoes on every single Rule 5b guard (including 15m per-principal cooldown!)
+        for (field, val) in [
+            ("trigger_d2", json!(false)),
+            ("trigger_d8", json!(false)),
+            ("hard_behavioral_posture_anomaly", json!(false)),
+            ("target_standard_employee_session", json!(false)),
+            ("caep_cooldown_active_15m", json!(true)),
+            ("reach_status", json!("UNREACHABLE")),
+            ("calibrator_score_bp", json!(8499)),
+            ("calibrator_ci_width_bp", json!(1801)),
+            ("partition_actions_5m", json!(1)),
+            ("global_actions_5m", json!(1)),
+        ] {
+            let mut veto = base.clone();
+            veto[field] = val;
+            assert!(
+                !pdp.shadow("EmitCaepSessionRevoked", "alice@corp", Some(false), veto)?,
+                "Rule 5b must deny when {field} fails guard"
+            );
+        }
+
+        // Rule 8 AutoCloseSituation must forbid closing when D2, D8, or hard_behavioral_posture_anomaly is active
+        let mut benign = base.clone();
+        benign["model_triage_class_tp"] = json!(false);
+        benign["model_triage_class_benign"] = json!(true);
+        benign["reach_status"] = json!("UNREACHABLE");
+        benign["trust_edge_age_hours"] = json!(100);
+        benign["calibrator_score_bp"] = json!(9800);
+        benign["calibrator_ci_width_bp"] = json!(200);
+        for guard in [
+            "trigger_d2",
+            "trigger_d8",
+            "hard_behavioral_posture_anomaly",
+        ] {
+            let mut b = benign.clone();
+            b["trigger_d2"] = json!(false);
+            b["trigger_d8"] = json!(false);
+            b["hard_behavioral_posture_anomaly"] = json!(false);
+            b[guard] = json!(true);
+            assert!(
+                !pdp.shadow("AutoCloseSituation", "alice@corp", Some(false), b)?,
+                "AutoCloseSituation must forbid when {guard} is true"
+            );
+        }
         Ok(())
     }
 }

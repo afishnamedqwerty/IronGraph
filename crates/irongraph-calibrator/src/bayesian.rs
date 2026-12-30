@@ -373,3 +373,92 @@ impl HierarchicalBayesianCalibrator {
 fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
+
+/// v5.1 Revision IV §4.4: Post-Deployment Calibration-Decay Circuit Breaker Report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalibrationDecayReport {
+    pub sample_count: usize,
+    pub rolling_ece: f64,
+    pub brier_score: f64,
+    pub js_divergence_base_rate: f64,
+    pub max_wilson_ci_width_bp: u64,
+    /// True iff any qualification bound breached — caller MUST flip `autonomy_enabled = false`
+    /// (`OBSERVE_ONLY_SHADOW`) and emit `P1 CALIBRATOR_DRIFT_DEMOTION`.
+    pub demote_to_shadow: bool,
+    pub breach_reasons: Vec<String>,
+}
+
+impl HierarchicalBayesianCalibrator {
+    /// Evaluate rolling 14-day Expected Calibration Error (ECE), Brier score, Wilson CI width, and
+    /// Jensen-Shannon base-rate divergence against Tier-1 baseline prior (`baseline_tp_rate`).
+    pub fn evaluate_calibration_decay(
+        &self,
+        samples: &[RealAdjudicatedSample],
+        baseline_tp_rate: f64,
+    ) -> CalibrationDecayReport {
+        if samples.is_empty() {
+            return CalibrationDecayReport {
+                sample_count: 0,
+                rolling_ece: 0.0,
+                brier_score: 0.0,
+                js_divergence_base_rate: 0.0,
+                max_wilson_ci_width_bp: 0,
+                demote_to_shadow: false,
+                breach_reasons: Vec::new(),
+            };
+        }
+        let mut bins: [(usize, f64, f64); 10] = [(0, 0.0, 0.0); 10];
+        let mut brier_sum = 0.0f64;
+        let mut max_ci_bp = 0u64;
+        let mut live_correct = 0usize;
+        for s in samples {
+            let res = self.score_log_odds(&s.trigger_key, s.pooled_log_odds);
+            let p = res.posterior_mean_prob.clamp(0.0, 1.0);
+            let y = if s.verdict_correct { 1.0 } else { 0.0 };
+            if s.verdict_correct {
+                live_correct += 1;
+            }
+            brier_sum += (p - y).powi(2);
+            max_ci_bp = max_ci_bp.max(res.calibrator_ci_width_bp);
+            let idx = ((p * 10.0).floor() as usize).min(9);
+            bins[idx].0 += 1;
+            bins[idx].1 += p;
+            bins[idx].2 += y;
+        }
+        let n = samples.len() as f64;
+        let ece: f64 = bins
+            .iter()
+            .filter(|(c, _, _)| *c > 0)
+            .map(|(c, sp, sy)| ((*c as f64) / n) * ((sp / *c as f64) - (sy / *c as f64)).abs())
+            .sum();
+        let brier = brier_sum / n;
+        let live_rate = (live_correct as f64 / n).clamp(1e-6, 1.0 - 1e-6);
+        let base_rate = baseline_tp_rate.clamp(1e-6, 1.0 - 1e-6);
+        let m = 0.5 * (live_rate + base_rate);
+        let kl = |p: f64, q: f64| p * (p / q).ln() + (1.0 - p) * ((1.0 - p) / (1.0 - q)).ln();
+        let js_div = (0.5 * kl(live_rate, m) + 0.5 * kl(base_rate, m)).max(0.0);
+
+        let mut breach_reasons = Vec::new();
+        if ece > ECE_ALERT_THRESHOLD {
+            breach_reasons.push(format!("ECE_BREACH:{ece:.4}>{ECE_ALERT_THRESHOLD:.4}"));
+        }
+        if brier > 0.15 {
+            breach_reasons.push(format!("BRIER_BREACH:{brier:.4}>0.1500"));
+        }
+        if js_div > 0.10 {
+            breach_reasons.push(format!("JS_BASE_RATE_DRIFT:{js_div:.4}>0.1000"));
+        }
+        if max_ci_bp > 2000 {
+            breach_reasons.push(format!("WILSON_CI_WIDE:{max_ci_bp}bp>2000bp"));
+        }
+        CalibrationDecayReport {
+            sample_count: samples.len(),
+            rolling_ece: ece,
+            brier_score: brier,
+            js_divergence_base_rate: js_div,
+            max_wilson_ci_width_bp: max_ci_bp,
+            demote_to_shadow: !breach_reasons.is_empty(),
+            breach_reasons,
+        }
+    }
+}

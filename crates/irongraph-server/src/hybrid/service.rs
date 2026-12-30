@@ -303,7 +303,10 @@ async fn gatehouse_delta(State(state): State<Service>, body: axum::body::Bytes) 
                 || ids.iter().any(|id| {
                     g.possible.contains(*id)
                         || g.standing.protected_dependencies.contains(*id)
-                        || j.trust.nodes.get(*id).is_some_and(|n| n.tier0)
+                        || j.trust
+                            .nodes
+                            .get(*id)
+                            .is_some_and(|n| n.is_protected_sink())
                 });
             Ok(json!({
                 "schema": "graph.delta.v1",
@@ -790,7 +793,7 @@ pub(super) fn check_config(
     let config = load_integrations(journal, integrations)?;
     if let Some(dir) = conformance {
         ensure!(
-            trust.nodes.values().any(|n| n.tier0)
+            trust.nodes.values().any(|n| n.is_protected_sink())
                 && trust.expected.keys().eq(trust.producers.keys()),
             "require Tier-0 inventory and matching registered and expected sources"
         );

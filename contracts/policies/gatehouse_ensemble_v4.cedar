@@ -23,8 +23,9 @@ when {
   !(context.human_approval_grant_verified == true)
 };
 
-// 2. Defeat Compaction Forcing: require human step-up for state-mutating / job-launch tools
-//    whenever an ensemble rapidly triggers context compactions
+// 2. Swarm-Aware Compaction Forcing (v5.1 Revision III §3.3): require human step-up strictly on
+//    sessions holding privileged write / Tier0 / HVA write grants when compaction follows untrusted
+//    external content ingestion; exempt Read/WriteDraft-only coding/research swarm workers.
 forbid (
   principal in Gatehouse::EnsembleGroup::"EnsembleFleet",
   action in [Gatehouse::Action::"StateMutate", Gatehouse::Action::"LaunchJob"],
@@ -32,6 +33,8 @@ forbid (
 )
 when {
   context.session_compactions_30m >= 3 &&
+  context.session_holds_privileged_write_grant &&
+  context.compaction_after_untrusted_ingest &&
   !(context.human_approval_grant_verified == true)
 };
 

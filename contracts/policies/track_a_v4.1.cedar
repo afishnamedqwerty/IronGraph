@@ -104,6 +104,29 @@ when {
   !(resource in SOAR::AssetGroup::"Tier0_Effective")
 };
 
+// 5b. Active traversal + hard behavioral/posture anomaly (D2 + D8) reversible CAEP session revocation:
+// forces immediate FIDO2 + MDM re-auth on a standard employee session traversing toward Tier-0 or
+// HighValueAsset(_). Uses dedicated reversible step-up floor (>=8500 bp, CI <=1800 bp) OR deterministic
+// cryptographic bypass (device_attested==false && corporate_asn==false), bounded by 15m per-principal cooldown.
+permit (
+  principal == SOAR::ReasoningEngine::"ProductionTriageFleet",
+  action == SOAR::Action::"EmitCaepSessionRevoked",
+  resource
+)
+when {
+  context.trigger_d2 && context.trigger_d8 &&
+  context.hard_behavioral_posture_anomaly &&
+  context.target_standard_employee_session &&
+  !context.caep_cooldown_active_15m &&
+  context.reach_status == "REACHABLE_WITHIN_HORIZON" &&
+  context.model_triage_class_tp &&
+  ((context.calibrator_score_bp >= 8500 && context.calibrator_ci_width_bp <= 1800) ||
+   context.cryptographic_unattested_external_posture) &&
+  context.partition_actions_5m < context.partition_action_budget_5m &&
+  context.global_actions_5m < context.global_action_ceiling_5m &&
+  !(resource in SOAR::AssetGroup::"Tier0_Effective")
+};
+
 // 6. Track A OAuth client revocation (non-Tier-0, requires dependency safety).
 permit (
   principal == SOAR::ReasoningEngine::"ProductionTriageFleet",
@@ -142,6 +165,7 @@ forbid (
   resource
 )
 when {
+  context.trigger_d2 || context.trigger_d8 || context.hard_behavioral_posture_anomaly ||
   context.trigger_d6a || context.trigger_d7 || context.trigger_d6d_public ||
   (context.trigger_d6b && context.reach_status != "UNREACHABLE") ||
   context.open_d4_in_region || !context.all_relevant_sources_fresh ||

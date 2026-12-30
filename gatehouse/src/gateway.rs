@@ -1040,15 +1040,18 @@ impl DepthSimplexSessionRatchet {
     }
 }
 
-/// 6. CaMeL Signed Provenance Labels (comments.md §1.3 & §3):
-///    Orchestrator binds taint metadata to exact canonical argument bytes.
-///    Missing or invalid provenance signatures default strictly to FULLY TAINTED!
+/// 6. CaMeL Signed Provenance Labels (v5.1 Revision II §2.1):
+///    Physically isolated Planner Enclave (`*-planner` SPIFFE ID) binds taint metadata to exact
+///    canonical argument bytes. Missing, tampered, or `*-executor` self-signed proofs default to TAINTED!
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProvenanceLabel {
     pub canonical_args_digest: Key,
     pub tainted_fields: BTreeSet<String>,
     pub data_classification_ceiling: String,
     pub issued_at: i64,
+    /// Optional registered Planner Enclave SPIFFE ID (`spiffe://<domain>/ns/<ns>/sa/<class>-planner`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_spiffe_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1070,9 +1073,35 @@ impl SignedProvenance {
             tainted_fields,
             data_classification_ceiling: data_classification_ceiling.to_string(),
             issued_at,
+            signer_spiffe_id: None,
         };
         let bytes = serde_json::to_vec(&("gatehouse.camel.provenance.v1", &label))?;
         let signature = orchestrator_key.sign(&bytes).as_ref().to_vec();
+        Ok(Self { label, signature })
+    }
+
+    /// Sign provenance from a physically isolated Layer 2 Planner Enclave (`*-planner` SPIFFE ID).
+    pub fn sign_from_planner_enclave(
+        raw_args: &[u8],
+        tainted_fields: BTreeSet<String>,
+        data_classification_ceiling: &str,
+        issued_at: i64,
+        planner_spiffe_id: &str,
+        planner_key: &Ed25519KeyPair,
+    ) -> Result<Self> {
+        ensure!(
+            planner_spiffe_id.starts_with("spiffe://") && planner_spiffe_id.ends_with("-planner"),
+            "L2_ISOLATION_VIOLATION: planner_spiffe_id must be a registered *-planner SPIFFE identity"
+        );
+        let label = ProvenanceLabel {
+            canonical_args_digest: Sha256::digest(raw_args).into(),
+            tainted_fields,
+            data_classification_ceiling: data_classification_ceiling.to_string(),
+            issued_at,
+            signer_spiffe_id: Some(planner_spiffe_id.to_string()),
+        };
+        let bytes = serde_json::to_vec(&("gatehouse.camel.provenance.v1", &label))?;
+        let signature = planner_key.sign(&bytes).as_ref().to_vec();
         Ok(Self { label, signature })
     }
 
@@ -1086,6 +1115,27 @@ impl SignedProvenance {
         UnparsedPublicKey::new(&ED25519, orchestrator_pub_key)
             .verify(&bytes, &self.signature)
             .map_err(|_| anyhow::anyhow!("invalid CaMeL provenance signature"))
+    }
+
+    /// v5.1 Revision II §2.1: Strictly verify that provenance was signed by the isolated `*-planner`
+    /// enclave and NOT forged/self-signed by a compromised `*-executor` container.
+    pub fn verify_planner_isolation(
+        &self,
+        raw_args: &[u8],
+        planner_pub_key: &Key,
+        expected_planner_spiffe_id: &str,
+        executor_spiffe_id: &str,
+    ) -> Result<()> {
+        let signer = self.label.signer_spiffe_id.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("L2_ISOLATION_VIOLATION: missing planner signer_spiffe_id")
+        })?;
+        ensure!(
+            signer == expected_planner_spiffe_id
+                && signer.ends_with("-planner")
+                && signer != executor_spiffe_id,
+            "L2_ISOLATION_VIOLATION: provenance must come from isolated *-planner, never *-executor"
+        );
+        self.verify(raw_args, planner_pub_key)
     }
 }
 
@@ -1864,4 +1914,157 @@ pub fn verify_layer1_encapsulation(
             })
         }
     }
+}
+
+fn default_enforced_mode() -> String {
+    "ENFORCED".to_string()
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+/// Cloud-transcript-verified VPC Service Controls / private egress perimeter attestation for
+/// `Tier0ControlPlane` and `HighValueAsset(_)` environments (including standalone `test_sandbox`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VpcScPerimeterAttestation {
+    pub perimeter_id: String,
+    /// Must equal `"ENFORCED"` (dry-run / audit-only mode fails closed).
+    #[serde(default = "default_enforced_mode")]
+    pub enforcement_mode: String,
+    /// True iff the calling source IP / Private Service Connect endpoint is inside the cloud VPC-SC perimeter.
+    pub source_ip_within_perimeter: bool,
+    /// True iff cloud perimeter blocks external public API ingress (closing direct-to-API bypass).
+    #[serde(default = "default_true_flag")]
+    pub external_public_api_blocked: bool,
+    /// True iff cross-org bucket, Git repo, and Artifact Registry copy/egress rules are blocked at perimeter level.
+    pub egress_cross_org_blocked: bool,
+    /// Environment classification (e.g. `"prod"`, `"staging"`, `"test_sandbox"`).
+    /// Non-prod / standalone sandboxes hosting `HighValueAsset(AiModelIp)` receive IDENTICAL C3 + VPC-SC enforcement.
+    pub environment_class: String,
+}
+
+/// Generalized human access request targeting any `HighValueAsset(_)` environment (AI model IP,
+/// regulated PII, core source code, financial ledgers — prod OR standalone test sandbox).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HumanHvaAccessRequest {
+    pub human_upn: String,
+    pub target_env: String,
+    #[serde(alias = "target_is_ai_ip_crown_jewel")]
+    pub target_is_high_value_asset: bool,
+    #[serde(default)]
+    pub hva_class: Option<String>,
+    pub device_attestation: DeviceTpmAttestation,
+    pub vpc_sc: VpcScPerimeterAttestation,
+}
+
+/// Backward-compatible alias for v5.0 callers.
+pub type HumanProtectedEnvAccessRequest = HumanHvaAccessRequest;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VerifiedHumanHvaAccess {
+    pub human_upn: String,
+    pub target_env: String,
+    pub environment_class: String,
+    pub perimeter_id: String,
+    pub device_identity: VerifiedLayer1Identity,
+}
+
+pub type VerifiedHumanAiEnvAccess = VerifiedHumanHvaAccess;
+
+/// v5.1 Revision I §1.2: Enforce Track B `C3` hardware-bound sender-constrained auth (MDM + TPM 2.0 /
+/// Apple Secure Enclave `ES256`/`EdDSA` + per-request `RFC 9449` DPoP + linearizable CAS anti-replay)
+/// **AND** cloud-transcript-verified `"ENFORCED"` VPC Service Controls perimeter for human access to
+/// any `HighValueAsset(_)` environment across `["prod", "staging", "test_sandbox"]`.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_human_hva_access(
+    req: &HumanHvaAccessRequest,
+    expected_tenant: &str,
+    expected_trust_domain: &str,
+    expected_htm: &str,
+    expected_htu: &str,
+    bound_token_bytes: &[u8],
+    now: i64,
+    nonce_ledger: &mut dyn crate::NonceLedger,
+) -> Result<VerifiedHumanHvaAccess> {
+    ensure!(
+        req.human_upn.contains('@') && !req.human_upn.contains(' ') && !req.target_env.is_empty(),
+        "HUMAN_HVA_VIOLATION: invalid human UPN or target environment"
+    );
+    // 1. Enforce Track B C3 hardware-bound sender-constrained device proof (never software-only / stolen bearer).
+    let device_identity = verify_layer1_encapsulation(
+        &Layer1Attestation::DeviceTpmDpop(req.device_attestation.clone()),
+        expected_tenant,
+        expected_trust_domain,
+        expected_htm,
+        expected_htu,
+        bound_token_bytes,
+        now,
+        nonce_ledger,
+    )?;
+    ensure!(
+        device_identity.derived_credential_class == "C3",
+        "HUMAN_HVA_VIOLATION: hardware-bound C3 credential required for HighValueAsset access"
+    );
+    // 2. Enforce live cloud-transcript `"ENFORCED"` VPC-SC perimeter even on standalone test/eval sandboxes.
+    if req.target_is_high_value_asset {
+        ensure!(
+            !req.vpc_sc.perimeter_id.trim().is_empty(),
+            "VPC_SC_VIOLATION: missing VPC Service Controls perimeter on HVA env '{}'",
+            req.target_env
+        );
+        ensure!(
+            req.vpc_sc.enforcement_mode == "ENFORCED",
+            "VPC_SC_VIOLATION: perimeter '{}' is in '{}' mode; only ENFORCED satisfies HVA policy",
+            req.vpc_sc.perimeter_id,
+            req.vpc_sc.enforcement_mode
+        );
+        ensure!(
+            req.vpc_sc.external_public_api_blocked,
+            "VPC_SC_VIOLATION: external public API access must be blocked on perimeter '{}'",
+            req.vpc_sc.perimeter_id
+        );
+        ensure!(
+            req.vpc_sc.source_ip_within_perimeter,
+            "VPC_SC_VIOLATION: external source IP rejected outside perimeter '{}' for env '{}'",
+            req.vpc_sc.perimeter_id,
+            req.target_env
+        );
+        ensure!(
+            req.vpc_sc.egress_cross_org_blocked,
+            "VPC_SC_VIOLATION: cross-org bucket/registry egress must be blocked on perimeter '{}'",
+            req.vpc_sc.perimeter_id
+        );
+    }
+    Ok(VerifiedHumanHvaAccess {
+        human_upn: req.human_upn.clone(),
+        target_env: req.target_env.clone(),
+        environment_class: req.vpc_sc.environment_class.clone(),
+        perimeter_id: req.vpc_sc.perimeter_id.clone(),
+        device_identity,
+    })
+}
+
+/// Backward-compatible alias delegating to `verify_human_hva_access`.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_human_ai_env_access(
+    req: &HumanProtectedEnvAccessRequest,
+    expected_tenant: &str,
+    expected_trust_domain: &str,
+    expected_htm: &str,
+    expected_htu: &str,
+    bound_token_bytes: &[u8],
+    now: i64,
+    nonce_ledger: &mut dyn crate::NonceLedger,
+) -> Result<VerifiedHumanAiEnvAccess> {
+    verify_human_hva_access(
+        req,
+        expected_tenant,
+        expected_trust_domain,
+        expected_htm,
+        expected_htu,
+        bound_token_bytes,
+        now,
+        nonce_ledger,
+    )
 }

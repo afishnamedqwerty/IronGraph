@@ -85,6 +85,13 @@ pub struct TriageRequest {
     pub revision: Option<i64>,
     pub context: Option<String>,
     pub case_id: Option<String>,
+    /// True when D8 behavioral/posture correlation flagged a hard anomaly
+    /// (non-corporate ASN, unattested device, impossible travel, or data-plane object burst).
+    #[serde(default)]
+    pub hard_behavioral_posture_anomaly: bool,
+    /// True when backed by cryptographic `device_attested == false && corporate_asn == false` telemetry.
+    #[serde(default)]
+    pub cryptographic_unattested_external_posture: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +157,28 @@ struct AliasedHypothesis {
     refuting: Vec<String>,
     #[allow(dead_code)]
     status: String,
+}
+
+/// v5.1 Revision IV §4.3: Tag every field emitted by Pool 2 (`secgraph-summarizer`, `:30001`)
+/// with an immutable `epistemic_trust: "UNTRUSTED_TEXT"` marker so attacker-writable claims
+/// (e.g., fake CAB approvals in Jira/PR text) can never refute hard posture/graph contradictions.
+pub fn tag_untrusted_summarizer_output(summary_text: &str, source_field: &str) -> Value {
+    json!({
+        "epistemic_trust": "UNTRUSTED_TEXT",
+        "source_field": source_field,
+        "cannot_refute_hard_posture": true,
+        "sanitized_summary": summary_text,
+    })
+}
+
+/// v5.1 Revision IV §4.3: Anti-sponge tiered context token cap in front of SGLang Pool 1
+/// (`<= 32_768` tokens for routine triage; `262_144` reserved strictly for P1 Tier-0/HVA incidents).
+pub fn select_sglang_context_cap(is_p1_tier0_or_hva: bool) -> usize {
+    if is_p1_tier0_or_hva {
+        262_144
+    } else {
+        32_768
+    }
 }
 
 /// Build the §3.4 strictly aliased `lineage_context` payload pinned to one `Session`.
@@ -735,12 +764,18 @@ pub async fn execute_v3_ooda(
     let pdp = HybridPdp::load()?;
     let current =
         graph.faults.is_empty() && (trust.expected.is_empty() || graph.covered_through == Some(at));
+    // Tier0_Effective populated strictly from `Tier0ControlPlane` + `protected_dependencies` (NEVER HVA).
     let protected = !current
-        || trust.nodes.get(&req.subject).is_some_and(|n| n.tier0)
+        || trust
+            .nodes
+            .get(&req.subject)
+            .is_some_and(irongraph_lineage::Node::is_tier0_control_plane)
         || graph.standing.protected_dependencies.contains(&req.subject);
     let reach_status = if !current {
         "UNKNOWN_STALE"
-    } else if graph.witnesses.contains_key(&req.subject) {
+    } else if graph.witnesses.contains_key(&req.subject)
+        || graph.hva_witnesses.contains_key(&req.subject)
+    {
         "REACHABLE_WITHIN_HORIZON"
     } else if graph.possible.contains(&req.subject) {
         "UNKNOWN_STALE"
@@ -771,7 +806,7 @@ pub async fn execute_v3_ooda(
             "InvokeKillSwitchFleet" => "FLEET",
             _ => "UNKNOWN",
         };
-        let tcb = json!({
+        let mut tcb = json!({
             "reach_status": reach_status,
             "all_relevant_sources_fresh": current,
             "open_d4_in_region": !graph.faults.is_empty(),
@@ -812,6 +847,29 @@ pub async fn execute_v3_ooda(
             "quorum_distinct_signers": 0,
             "quorum_all_signers_tier0_ic": false
         });
+        if let Some(obj) = tcb.as_object_mut() {
+            obj.insert("trigger_d2".into(), json!(det.contains("D2")));
+            obj.insert("trigger_d8".into(), json!(det.contains("D8")));
+            obj.insert(
+                "hard_behavioral_posture_anomaly".into(),
+                json!(req.hard_behavioral_posture_anomaly),
+            );
+            obj.insert(
+                "cryptographic_unattested_external_posture".into(),
+                json!(req.cryptographic_unattested_external_posture),
+            );
+            obj.insert("caep_cooldown_active_15m".into(), json!(false));
+            obj.insert(
+                "target_standard_employee_session".into(),
+                json!(
+                    !protected
+                        && trust
+                            .nodes
+                            .get(&req.subject)
+                            .is_some_and(|n| n.role == irongraph_esr::Role::Human)
+                ),
+            );
+        }
         let would_allow = pdp.shadow(action, &req.subject, Some(protected), tcb)?;
         cedar_decisions.push(json!({
             "action": action,

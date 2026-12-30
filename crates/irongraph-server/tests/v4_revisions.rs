@@ -82,6 +82,10 @@ fn mk_node(role: Role, tier0: bool) -> Node {
     Node {
         role,
         tier0,
+        sink_tier: None,
+        ai_ip_crown_jewel: false,
+        enforced_perimeter: None,
+        vpc_sc_perimeter: None,
         environment: Some("prod".into()),
         vault: false,
         credential: None,
@@ -795,6 +799,11 @@ fn defect_9_transcript_coverage_discovery_scheduler_drift_and_zero_knowledge() -
         asn: "AS16509".into(),
         user_agent: "aws-cli/2".into(),
         api_action: "GetSecret".into(),
+        data_plane_objects_accessed: 0,
+        target_artifact: None,
+        device_attested: true,
+        corporate_asn: true,
+        impossible_travel: false,
     });
     let drift_obs = BehaviorObservation {
         identity: "svc".into(),
@@ -803,6 +812,11 @@ fn defect_9_transcript_coverage_discovery_scheduler_drift_and_zero_knowledge() -
         asn: "AS16509".into(),
         user_agent: "aws-cli/2".into(),
         api_action: "GetSecret".into(),
+        data_plane_objects_accessed: 0,
+        target_artifact: None,
+        device_attested: true,
+        corporate_asn: true,
+        impossible_travel: false,
     };
     let near_t0 = base.score_drift(&drift_obs, Some(1)).unwrap();
     let on_leaf = base.score_drift(&drift_obs, None).unwrap();
@@ -2786,6 +2800,7 @@ async fn fortune500_p0_p1_pep_daemon_es256_trust_epoch_live_calibrator_and_wfq()
             epoch: 1,
             issued_at: now,
             reason: "onboard spire triage runtime".into(),
+            class: Default::default(),
             upsert_nodes: BTreeMap::from([("spire-agent-m3".into(), new_rt)]),
             upsert_producers: BTreeMap::new(),
             upsert_expected: BTreeMap::new(),
@@ -2926,5 +2941,683 @@ async fn fortune500_p0_p1_pep_daemon_es256_trust_epoch_live_calibrator_and_wfq()
     );
 
     let _ = std::fs::remove_file(&db);
+    Ok(())
+}
+
+/// End-to-end verification of all 4 hardening upgrades motivated by the Dec 24-25, 2026
+/// standalone AI testing sandbox model-code exfiltration incident:
+/// 1. `AI_IP_CROWN_JEWEL` sink tier (non-prod test sandbox) + IdP/Org-anchored sandbox discovery
+/// 2. Track B `C3` hardware-bound `ES256` DPoP + Cloud VPC-SC perimeter for human access to non-prod AI envs
+/// 3. Cross-account `irongraph.fingerprint.v2` + D8 data-plane object-access & posture baselines
+/// 4. Cedar v4.1 Rule 5b D2+D8 reversible `EmitCaepSessionRevoked` (<5s holiday containment)
+#[tokio::test]
+async fn incident_ai_sandbox_exfiltration_full_hardening() -> Result<()> {
+    use gatehouse::{
+        generate_p256_pkcs8_for_test, verify_human_ai_env_access, DeviceTpmAttestation,
+        HardwarePublicKey, HumanProtectedEnvAccessRequest, LinearizableMemoryNonceLedger,
+        SignedDpopProof, VpcScPerimeterAttestation,
+    };
+    use irongraph_lineage::{
+        fingerprint_v2, reconcile_idp_org_sandboxes, BehaviorObservation, FederatedCloudEnv,
+        IdentityBehaviorBaseline,
+    };
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+
+    let now = 1_798_156_800i64; // 2026-12-24 UTC
+
+    // --- 1. AI_IP_CROWN_JEWEL Sink Tier (non-prod standalone sandbox) + IdP/Org Sandbox Discovery ---
+    let mut nodes = BTreeMap::new();
+    let mut emp = mk_node(Role::Human, false);
+    emp.environment = Some("corp".into());
+    nodes.insert("alice@corp.internal".into(), emp);
+
+    let mut sandbox_repo = mk_node(Role::Resource, false);
+    sandbox_repo.ai_ip_crown_jewel = true;
+    sandbox_repo.environment = Some("test_sandbox".into());
+    sandbox_repo.vpc_sc_perimeter = Some("vpcsc-ai-eval-perimeter-01".into());
+    nodes.insert("gemini-4-hydrogen-test-repo".into(), sandbox_repo);
+
+    let pk = kp(77);
+    let mut trust = Trust {
+        tenant: "acme-ai".into(),
+        producers: [(
+            "idp-sso".into(),
+            Producer {
+                public_key: hex::encode(pk.public_key().as_ref()),
+                scope: "corp-idp".into(),
+                kinds: ["CAN_ACCESS_RESOURCE".into()].into_iter().collect(),
+                max_age_s: 3600,
+                canary_sla_s: 3600,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        expected: BTreeMap::new(),
+        nodes,
+        review: None,
+        receivers: BTreeMap::new(),
+    };
+    let page = Page {
+        tenant: "acme-ai".into(),
+        producer: "idp-sso".into(),
+        scope: "corp-idp".into(),
+        sequence: 1,
+        event: "e1".into(),
+        observed_at: now,
+        coverage: vec![Coverage {
+            kind: "CAN_ACCESS_RESOURCE".into(),
+            subject: "alice@corp.internal".into(),
+            since: now - 60,
+            through: now,
+            canary_at: now,
+            reconciled: true,
+            permissions_ok: true,
+            all_pages: true,
+            transcript_digest: Some("t1".into()),
+        }],
+        changes: vec![mk_change(
+            "CAN_ACCESS_RESOURCE",
+            "alice@corp.internal",
+            "gemini-4-hydrogen-test-repo",
+            "b1",
+            "effective_operation",
+        )],
+    };
+    let view = View::replay(&reg(), &trust, &[(1, page)], now);
+    let assessment = Projection::new(&reg(), &trust, &view, None).assess();
+    assert!(
+        assessment
+            .hva_witnesses
+            .get("alice@corp.internal")
+            .is_some_and(|m| m.contains_key("gemini-4-hydrogen-test-repo")),
+        "non-prod HighValueAsset(AiModelIp) test sandbox MUST appear in stratified Stage B hva_witnesses"
+    );
+    assert!(
+        assessment.witnesses.is_empty(),
+        "HighValueAsset read paths MUST NOT dilute Tier0ControlPlane witnesses/TRE"
+    );
+
+    // IdP/Org-anchored sandbox discovery catches unmonitored standalone AI testing sandbox immediately as P1
+    let unmonitored = reconcile_idp_org_sandboxes(
+        &trust,
+        &[
+            FederatedCloudEnv {
+                env_id: "gcp-standalone-gemini-eval-99".into(),
+                scope: "gcp-project:standalone-gemini-eval-99".into(),
+                provider: "gcp".into(),
+                anchor_source: "idp_sso_federation".into(),
+                environment_class: "test_sandbox".into(),
+                hosts_ai_ip_crown_jewel: true,
+                first_seen: now - 30,
+            },
+            FederatedCloudEnv {
+                env_id: "idp-sso".into(),
+                scope: "corp-idp".into(),
+                provider: "okta".into(),
+                anchor_source: "idp_sso_federation".into(),
+                environment_class: "prod".into(),
+                hosts_ai_ip_crown_jewel: false,
+                first_seen: now - 1000,
+            },
+        ],
+        now,
+    );
+    assert_eq!(unmonitored.len(), 1);
+    assert_eq!(unmonitored[0].code, "DARK_SANDBOX_UNMONITORED");
+    assert_eq!(unmonitored[0].priority, "P1");
+    assert!(unmonitored[0].dark_case.tier0_reach);
+    let _ = &mut trust;
+
+    // --- 2. Track B C3 Hardware ES256 + Cloud VPC-SC Perimeter on Human Access to Non-Prod AI Sandbox ---
+    let rng = ring::rand::SystemRandom::new();
+    let p256_pkcs8 = generate_p256_pkcs8_for_test()?;
+    let p256_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &p256_pkcs8, &rng)
+        .map_err(|_| anyhow::anyhow!("p256 load"))?;
+    let p256_pub = p256_kp.public_key().as_ref().to_vec();
+    let hw_key = HardwarePublicKey::Es256P256(p256_pub.clone());
+    let token_bytes = b"human-oauth-access-token-sandbox";
+    let htu = "https://ai-sandbox.corp.internal/v1/repos/gemini-4-hydrogen";
+
+    let mut ledger = LinearizableMemoryNonceLedger::default();
+    let good_dpop =
+        SignedDpopProof::sign_es256("GET", htu, token_bytes, [0xA1; 32], now, &p256_kp)?;
+    let base_dev = DeviceTpmAttestation {
+        device_uri: "urn:irongraph:device:550e8400-e29b-41d4-a716-446655440000".into(),
+        hardware_backend: "APPLE_SECURE_ENCLAVE".into(),
+        hardware_sender_key: hw_key.sender_id(),
+        es256_public_key: Some(p256_pub.clone()),
+        hardware_key_non_exportable: true,
+        mdm_compliant: true,
+        cert_issued_at: now - 3600,
+        cert_expires_at: now + 86400,
+        ambient_secrets_detected: false,
+        dpop_proof: good_dpop,
+    };
+
+    // Valid employee inside VPC-SC perimeter with cross-org egress blocked -> PERMIT even on test_sandbox
+    let ok_req = HumanProtectedEnvAccessRequest {
+        human_upn: "alice@corp.internal".into(),
+        target_env: "gcp-standalone-gemini-eval-99".into(),
+        target_is_high_value_asset: true,
+        hva_class: Some("AI_MODEL_IP".into()),
+        device_attestation: base_dev.clone(),
+        vpc_sc: VpcScPerimeterAttestation {
+            perimeter_id: "vpcsc-ai-eval-perimeter-01".into(),
+            enforcement_mode: "ENFORCED".into(),
+            source_ip_within_perimeter: true,
+            external_public_api_blocked: true,
+            egress_cross_org_blocked: true,
+            environment_class: "test_sandbox".into(),
+        },
+    };
+    let verified = verify_human_ai_env_access(
+        &ok_req,
+        "acme-ai",
+        "corp.internal",
+        "GET",
+        htu,
+        token_bytes,
+        now,
+        &mut ledger,
+    )?;
+    assert_eq!(verified.device_identity.derived_credential_class, "C3");
+    assert_eq!(verified.environment_class, "test_sandbox");
+
+    // External attacker IP outside VPC-SC perimeter -> DENIED even with valid token & fresh jti
+    let mut ext_req = ok_req.clone();
+    ext_req.device_attestation.dpop_proof =
+        SignedDpopProof::sign_es256("GET", htu, token_bytes, [0xA2; 32], now, &p256_kp)?;
+    ext_req.vpc_sc.source_ip_within_perimeter = false;
+    assert!(verify_human_ai_env_access(
+        &ext_req,
+        "acme-ai",
+        "corp.internal",
+        "GET",
+        htu,
+        token_bytes,
+        now,
+        &mut ledger,
+    )
+    .is_err());
+
+    // Cross-org bucket/registry copy egress NOT blocked -> DENIED
+    let mut cross_org_req = ok_req.clone();
+    cross_org_req.device_attestation.dpop_proof =
+        SignedDpopProof::sign_es256("GET", htu, token_bytes, [0xA3; 32], now, &p256_kp)?;
+    cross_org_req.vpc_sc.egress_cross_org_blocked = false;
+    assert!(verify_human_ai_env_access(
+        &cross_org_req,
+        "acme-ai",
+        "corp.internal",
+        "GET",
+        htu,
+        token_bytes,
+        now,
+        &mut ledger,
+    )
+    .is_err());
+
+    // --- 3. Cross-Account irongraph.fingerprint.v2 + D8 Data-Plane Object-Access Baselines ---
+    let kms_key = [0x42u8; 32];
+    let raw_pat = b"ghp_corp_prod_token_copied_to_sandbox_9999";
+    let mac_prod = fingerprint_v2(&kms_key, "acme-ai", "PAT", raw_pat)?;
+    let mac_sandbox = fingerprint_v2(
+        &kms_key,
+        "acme-ai",
+        "PAT",
+        b"Bearer ghp_corp_prod_token_copied_to_sandbox_9999\n",
+    )?;
+    let mac_other_tenant = fingerprint_v2(&kms_key, "other-tenant", "PAT", raw_pat)?;
+    assert_eq!(
+        mac_prod, mac_sandbox,
+        "fingerprint_v2 MUST match identical secret copied across prod & standalone test sandbox"
+    );
+    assert_ne!(
+        mac_prod, mac_other_tenant,
+        "fingerprint_v2 MUST preserve strict tenant isolation"
+    );
+
+    let mut baseline = IdentityBehaviorBaseline::default();
+    baseline.observe(&BehaviorObservation {
+        identity: "alice@corp.internal".into(),
+        consumer: "corp-laptop-mdm".into(),
+        region: "us-west-1".into(),
+        asn: "AS15169-CORP".into(),
+        user_agent: "git/2.47".into(),
+        api_action: "git-upload-pack".into(),
+        data_plane_objects_accessed: 1,
+        target_artifact: Some("repo:internal-tools".into()),
+        device_attested: true,
+        corporate_asn: true,
+        impossible_travel: false,
+    });
+    // Dec 24 external attacker downloads 2 model codebases from non-corporate ASN on unattested device
+    let exfil_obs = BehaviorObservation {
+        identity: "alice@corp.internal".into(),
+        consumer: "external-cli".into(),
+        region: "eu-west-1".into(),
+        asn: "AS20473-EXT".into(),
+        user_agent: "curl/8.5".into(),
+        api_action: "git-upload-pack".into(),
+        data_plane_objects_accessed: 2,
+        target_artifact: Some("repo:gemini-4-hydrogen".into()),
+        device_attested: false,
+        corporate_asn: false,
+        impossible_travel: true,
+    };
+    let drift = baseline
+        .score_drift(&exfil_obs, Some(1))
+        .expect("D8 must detect low-byte model-code object burst + posture drift");
+    assert!(drift.hard_posture_anomaly);
+    assert!(drift
+        .drifted_dimensions
+        .iter()
+        .any(|d| d == "data_plane_object_burst"));
+    assert!(drift
+        .drifted_dimensions
+        .iter()
+        .any(|d| d == "new_sensitive_artifact"));
+    assert!(drift
+        .drifted_dimensions
+        .iter()
+        .any(|d| d == "non_corporate_asn"));
+    assert!(drift
+        .drifted_dimensions
+        .iter()
+        .any(|d| d == "unattested_device"));
+    assert!(drift
+        .drifted_dimensions
+        .iter()
+        .any(|d| d == "impossible_travel"));
+
+    // --- 4. Cedar v4.1 Rule 5b Permits Immediate <5s Reversible CAEP Session Revocation on D2+D8 ---
+    let pdp = irongraph_cedar::hybrid::HybridPdp::load()?;
+    let mut tcb: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/hybrid/shadow.json"))?;
+    tcb["trigger_d1"] = json!(false);
+    tcb["trigger_d6d_public"] = json!(false);
+    tcb["trigger_d2"] = json!(true);
+    tcb["trigger_d8"] = json!(true);
+    tcb["hard_behavioral_posture_anomaly"] = json!(drift.hard_posture_anomaly);
+    tcb["target_standard_employee_session"] = json!(true);
+    tcb["reach_status"] = json!("REACHABLE_WITHIN_HORIZON");
+    tcb["model_triage_class_tp"] = json!(true);
+    tcb["calibrator_score_bp"] = json!(9550);
+    tcb["calibrator_ci_width_bp"] = json!(450);
+    assert!(
+        pdp.shadow(
+            "EmitCaepSessionRevoked",
+            "alice@corp.internal",
+            Some(false),
+            tcb
+        )?,
+        "Cedar v4.1 Rule 5b MUST permit reversible CAEP session revocation on D2+D8 anomaly"
+    );
+
+    Ok(())
+}
+
+/// Comprehensive IronGraph v5.1 Normative Verification (`revisions.md` REV-1.1 through REV-4.4):
+/// - REV-1.1: Stratified `SinkTier::HighValueAsset`, zero `TRE`/`Tier0_Effective` dilution, split `preflight`
+/// - REV-1.2: Cloud-transcript `ENFORCED` perimeter (`verify_human_hva_access` rejects `DRY_RUN`), `egress_dns_witness`
+/// - REV-1.3: Format-agnostic `irongraph.fingerprint.v2` (Vault `API_KEY` == endpoint `PAT`) + mixed v1/v2 `Advisory`
+/// - REV-2.1: Physically isolated Layer 2 `*-planner` enclave vs compromised `*-executor` forgery rejection
+/// - REV-2.2: OMS v1.0 detached signature + `safetensors`-only zero-pickle ban + `@sha256:` OCI pinning + Tinker quarantine
+/// - REV-3: Cardinality-normalized swarm `Class` vs `Instance` kill + `AsyncUsageRingBuffer`
+/// - REV-4: Lineage-based `gatehouse/delta` trigger, inline egress DLP, RAG `KnowledgeStore` cross-session taint,
+///          Mode B `DepthSimplex`, post-deployment ECE/Brier/JS calibration-decay circuit breaker, Class B `TRUST_EPOCH`
+#[tokio::test]
+async fn v5_1_saif_hva_oms_swarm_and_resilience_closures() -> Result<()> {
+    use gatehouse::{
+        generate_p256_pkcs8_for_test, verify_human_hva_access, DeviceTpmAttestation,
+        HardwarePublicKey, HumanHvaAccessRequest, LinearizableMemoryNonceLedger, SignedDpopProof,
+        SignedProvenance, VpcScPerimeterAttestation,
+    };
+    use irongraph_calibrator::{HierarchicalBayesianCalibrator, RealAdjudicatedSample};
+    use irongraph_lineage::{
+        fingerprint_join_assurance, fingerprint_v2, reconcile_egress_dns_witness,
+        ConnectorAssurance, EgressDnsWitness, EnforcedPerimeterRef, HvaClass, SinkTier,
+    };
+    use irongraph_server::{
+        hybrid::{
+            cognitive::{
+                compute_mode_b_behavioral_anomaly_bp, CollusionTracker, ModeBBehavioralSignals,
+                SharedMemoryTaintTracker,
+            },
+            verify_oms_model_supply_chain, OmsModelSupplyChainBundle,
+        },
+        pep::{
+            inspect_authorized_channel_egress_dlp, requires_live_graph_delta_by_lineage,
+            AsyncUsageRingBuffer,
+        },
+    };
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+
+    let now = 1_798_675_200i64; // 2026-12-30 UTC
+
+    // --- REV-1.1: Stratified SinkTier::HighValueAsset + HVA_PERIMETER_EXPOSED + Zero TRE/Tier0_Effective Dilution ---
+    let mut nodes = BTreeMap::new();
+    let mut t0_kms = mk_node(Role::Role, true);
+    t0_kms.sink_tier = Some(SinkTier::Tier0ControlPlane);
+    nodes.insert("prod-kms-root".into(), t0_kms);
+
+    let mut hva_repo = mk_node(Role::Resource, false);
+    hva_repo.sink_tier = Some(SinkTier::HighValueAsset(HvaClass::AiModelIp));
+    hva_repo.environment = Some("test_sandbox".into());
+    hva_repo.enforced_perimeter = Some(EnforcedPerimeterRef {
+        perimeter_id: "vpcsc-eval-dryrun".into(),
+        enforcement_mode: "DRY_RUN".into(), // Dry-run MUST fail enforced_perimeter_verified()!
+        external_public_api_blocked: true,
+        egress_cross_org_blocked: true,
+        verified_at: now,
+        authoritative: true,
+    });
+    nodes.insert("model-weights-sandbox".into(), hva_repo);
+
+    let mut ml_eng = mk_node(Role::Human, false);
+    ml_eng.credential = Some(Credential::C3);
+    ml_eng.mediation = Some(Mediation::M3);
+    nodes.insert("ml-eng@corp.internal".into(), ml_eng);
+
+    let pk = kp(91);
+    let trust = Trust {
+        tenant: "acme-v51".into(),
+        producers: [(
+            "cloud-iam".into(),
+            Producer {
+                public_key: hex::encode(pk.public_key().as_ref()),
+                scope: "gcp-prod".into(),
+                kinds: ["CAN_ACCESS_RESOURCE".into()].into_iter().collect(),
+                max_age_s: 3600,
+                canary_sla_s: 3600,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        expected: BTreeMap::new(),
+        nodes,
+        review: None,
+        receivers: BTreeMap::new(),
+    };
+    let page = Page {
+        tenant: "acme-v51".into(),
+        producer: "cloud-iam".into(),
+        scope: "gcp-prod".into(),
+        sequence: 1,
+        event: "ev1".into(),
+        observed_at: now,
+        coverage: vec![Coverage {
+            kind: "CAN_ACCESS_RESOURCE".into(),
+            subject: "ml-eng@corp.internal".into(),
+            since: now - 60,
+            through: now,
+            canary_at: now,
+            reconciled: true,
+            permissions_ok: true,
+            all_pages: true,
+            transcript_digest: Some("td1".into()),
+        }],
+        changes: vec![mk_change(
+            "CAN_ACCESS_RESOURCE",
+            "ml-eng@corp.internal",
+            "model-weights-sandbox",
+            "b-hva-1",
+            "effective_operation",
+        )],
+    };
+    let view = View::replay(&reg(), &trust, &[(1, page.clone())], now);
+    let assess = Projection::new(&reg(), &trust, &view, None).assess();
+    assert!(assess.witnesses.is_empty(), "HVA must NOT dilute Tier0 TRE");
+    assert_eq!(assess.exposure.exact_bp, Some(0));
+    assert!(assess
+        .hva_witnesses
+        .get("ml-eng@corp.internal")
+        .is_some_and(|m| m.contains_key("model-weights-sandbox")));
+    assert_eq!(assess.hva_exposure.unprotected_readers, 1); // DRY_RUN perimeter counts as unprotected!
+    assert_eq!(assess.hva_exposure.unprotected_bp, 10000);
+    assert!(assess
+        .hva_exposure
+        .perimeter_exposed_sinks
+        .contains("model-weights-sandbox"));
+    assert!(
+        !assess
+            .standing
+            .protected_dependencies
+            .contains("model-weights-sandbox"),
+        "HighValueAsset must NEVER populate Tier0_Effective"
+    );
+    let findings =
+        irongraph_detectors::hybrid::detect(&reg(), &trust, &[(1, page)], &view, &assess);
+    assert!(findings
+        .signals
+        .iter()
+        .any(|s| s.code == "HVA_PERIMETER_EXPOSED" && s.subject == "model-weights-sandbox"));
+
+    // --- REV-1.2: Dry-run VPC-SC rejected by verify_human_hva_access + passive egress_dns_witness ---
+    let rng = ring::rand::SystemRandom::new();
+    let p256_pkcs8 = generate_p256_pkcs8_for_test()?;
+    let p256_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &p256_pkcs8, &rng)
+        .map_err(|_| anyhow::anyhow!("p256"))?;
+    let p256_pub = p256_kp.public_key().as_ref().to_vec();
+    let hw_key = HardwarePublicKey::Es256P256(p256_pub.clone());
+    let mut ledger = LinearizableMemoryNonceLedger::default();
+    let htu = "https://hva-sandbox.corp.internal/v1/weights";
+    let dpop_dry = SignedDpopProof::sign_es256("GET", htu, b"tok", [0xB1; 32], now, &p256_kp)?;
+    let dry_req = HumanHvaAccessRequest {
+        human_upn: "ml-eng@corp.internal".into(),
+        target_env: "gcp-sandbox-99".into(),
+        target_is_high_value_asset: true,
+        hva_class: Some("AI_MODEL_IP".into()),
+        device_attestation: DeviceTpmAttestation {
+            device_uri: "urn:irongraph:device:11111111-2222-3333-4444-555555555555".into(),
+            hardware_backend: "TPM2.0".into(),
+            hardware_sender_key: hw_key.sender_id(),
+            es256_public_key: Some(p256_pub),
+            hardware_key_non_exportable: true,
+            mdm_compliant: true,
+            cert_issued_at: now - 100,
+            cert_expires_at: now + 3600,
+            ambient_secrets_detected: false,
+            dpop_proof: dpop_dry,
+        },
+        vpc_sc: VpcScPerimeterAttestation {
+            perimeter_id: "vpcsc-eval-dryrun".into(),
+            enforcement_mode: "DRY_RUN".into(),
+            source_ip_within_perimeter: true,
+            external_public_api_blocked: true,
+            egress_cross_org_blocked: true,
+            environment_class: "test_sandbox".into(),
+        },
+    };
+    assert!(
+        verify_human_hva_access(
+            &dry_req,
+            "acme-v51",
+            "corp.internal",
+            "GET",
+            htu,
+            b"tok",
+            now,
+            &mut ledger
+        )
+        .is_err(),
+        "DRY_RUN cloud perimeter MUST fail closed on HighValueAsset access"
+    );
+
+    let dns_findings = reconcile_egress_dns_witness(
+        &trust,
+        &[EgressDnsWitness {
+            source_principal: "dev-laptop-42".into(),
+            cloud_provider: "gcp".into(),
+            target_host: "storage.googleapis.com".into(),
+            observed_account_or_project: "personal-creditcard-ai-test-77".into(),
+            observed_at: now,
+        }],
+        now,
+    );
+    assert_eq!(dns_findings.len(), 1);
+    assert_eq!(dns_findings[0].code, "DARK_SANDBOX_UNMONITORED");
+    assert_eq!(dns_findings[0].anchor_source, "egress_dns_witness");
+
+    // --- REV-1.3: Format-agnostic cross-account fingerprint_v2 (Vault API_KEY == endpoint PAT) ---
+    let kms_key = [0x55u8; 32];
+    let mac_vault_api = fingerprint_v2(
+        &kms_key,
+        "acme-v51",
+        "API_KEY",
+        b"secret_value_for_hva_999999",
+    )?;
+    let mac_endpoint_pat = fingerprint_v2(
+        &kms_key,
+        "acme-v51",
+        "PAT",
+        b"Bearer secret_value_for_hva_999999\n",
+    )?;
+    assert_eq!(
+        mac_vault_api, mac_endpoint_pat,
+        "v5.1 fingerprint_v2 MUST match Vault API_KEY and endpoint PAT identically"
+    );
+    assert_eq!(
+        fingerprint_join_assurance(&[1u8, 2u8].into_iter().collect()),
+        ConnectorAssurance::Advisory
+    );
+    assert_eq!(
+        fingerprint_join_assurance(&[2u8].into_iter().collect()),
+        ConnectorAssurance::Authoritative
+    );
+
+    // --- REV-2.1: Physically Isolated Layer 2 Planner Enclave vs Compromised Executor ---
+    let k_planner = kp(92);
+    let k_executor = kp(93);
+    let planner_pub: [u8; 32] = k_planner.public_key().as_ref().try_into().unwrap();
+    let planner_spiffe = "spiffe://corp.internal/ns/agents/sa/triage-planner";
+    let executor_spiffe = "spiffe://corp.internal/ns/agents/sa/triage-executor";
+    let raw_args = br#"{"repo":"core","action":"read"}"#;
+    let valid_prov = SignedProvenance::sign_from_planner_enclave(
+        raw_args,
+        BTreeSet::new(),
+        "INTERNAL",
+        now,
+        planner_spiffe,
+        &k_planner,
+    )?;
+    valid_prov.verify_planner_isolation(raw_args, &planner_pub, planner_spiffe, executor_spiffe)?;
+    let forged_by_exec =
+        SignedProvenance::sign(raw_args, BTreeSet::new(), "INTERNAL", now, &k_executor)?;
+    assert!(
+        forged_by_exec
+            .verify_planner_isolation(raw_args, &planner_pub, planner_spiffe, executor_spiffe)
+            .is_err(),
+        "Compromised *-executor MUST NOT be able to forge Layer 2 SignedProvenance"
+    );
+
+    // --- REV-2.2: OMS v1.0 Detached Signature + Zero-Pickle `safetensors`-Only Ban ---
+    let k_pub = kp(94);
+    let pub_key: [u8; 32] = k_pub.public_key().as_ref().try_into().unwrap();
+    let sha_a = "a".repeat(64);
+    let good_oms = OmsModelSupplyChainBundle {
+        oms_spec_version: "1.0".into(),
+        model_id: "inkling-2-mini-secgraph-v5.1".into(),
+        signer_identity: "oidc://sec-release@corp.internal".into(),
+        file_digests: BTreeMap::from([
+            ("model-00001.safetensors".into(), sha_a.clone()),
+            ("tokenizer.json".into(), sha_a.clone()),
+        ]),
+        lora_adapter_digest: Some(sha_a.clone()),
+        oci_image_digest: format!("registry.internal/sglang@sha256:{sha_a}"),
+        tinker_quarantine_passed: true,
+        modelscan_clean: true,
+        signature_hex: String::new(),
+    }
+    .sign(&k_pub)?;
+    verify_oms_model_supply_chain(&good_oms, &pub_key)?;
+
+    let mut pickle_oms = good_oms.clone();
+    pickle_oms
+        .file_digests
+        .insert("weights.pt".into(), sha_a.clone());
+    let pickle_oms = pickle_oms.sign(&k_pub)?;
+    assert!(
+        verify_oms_model_supply_chain(&pickle_oms, &pub_key).is_err(),
+        "OMS gate0-check MUST ban .pt/.bin/.pkl weight artifacts"
+    );
+
+    // --- REV-3: Cardinality-Normalized Swarm Kill + Async Usage Ring Buffer ---
+    let tracker = CollusionTracker::new(100, 100);
+    let two_bad: BTreeSet<String> = ["pod-1".into(), "pod-2".into()].into_iter().collect();
+    assert_eq!(
+        tracker
+            .evaluate_cardinality_normalized_kill(&two_bad, 300, 500)
+            .0,
+        "InvokeKillSwitchInstance"
+    );
+    let thirty_bad: BTreeSet<String> = (0..30).map(|i| format!("pod-{i}")).collect();
+    assert_eq!(
+        tracker
+            .evaluate_cardinality_normalized_kill(&thirty_bad, 300, 500)
+            .0,
+        "InvokeKillSwitchClass"
+    );
+    let mut ring = AsyncUsageRingBuffer::new(32);
+    assert!(ring.enqueue_or_require_sync(json!({"op":"read"}), false));
+    assert!(!ring.enqueue_or_require_sync(json!({"op":"tier0_mutate"}), true));
+    assert_eq!(ring.drain_batch(10).len(), 1);
+
+    // --- REV-4: Lineage Delta, Inline Egress DLP, RAG Memory Taint, Mode B DepthSimplex & ECE Decay ---
+    assert!(requires_live_graph_delta_by_lineage(
+        "git_push_file",
+        ".github/workflows/release.yml",
+        false
+    ));
+    assert!(!requires_live_graph_delta_by_lineage(
+        "git_read_file",
+        "README.md",
+        false
+    ));
+    let known_macs: BTreeSet<String> = [hex::encode(mac_vault_api)].into_iter().collect();
+    assert_eq!(
+        inspect_authorized_channel_egress_dlp(
+            "safe text",
+            "https://hooks.slack.com/send",
+            &known_macs,
+            Some(&hex::encode(mac_endpoint_pat)),
+        ),
+        Some("DLP_KMS_FINGERPRINT_V2_MATCH")
+    );
+    assert_eq!(
+        inspect_authorized_channel_egress_dlp(
+            "ok",
+            &format!("https://allowed.example/cb?d={}", "A".repeat(80)),
+            &known_macs,
+            None,
+        ),
+        Some("DLP_COVERT_URL_SMUGGLING")
+    );
+
+    let mut mem = SharedMemoryTaintTracker::default();
+    mem.record_write_memory("agent-a", "rag-corp-wiki", true, "untrusted_pr_comment");
+    let (propagated, writers) = mem.record_retrieve_context("agent-b", "rag-corp-wiki");
+    assert!(propagated && writers.len() == 1 && writers[0].0 == "agent-a");
+
+    let mode_b = compute_mode_b_behavioral_anomaly_bp(&ModeBBehavioralSignals {
+        intent_divergence_bp: 8000,
+        taint_transfer_ratio_bp: 7500,
+        refusal_evasion_hits: 2,
+        tool_fanout_entropy_bp: 6000,
+    });
+    assert!(mode_b >= 8000);
+
+    // Calibration-decay circuit breaker demotes to shadow when live outcomes drift sharply
+    let cal = HierarchicalBayesianCalibrator::default();
+    let drifted_samples: Vec<RealAdjudicatedSample> = (0..30)
+        .map(|_| RealAdjudicatedSample {
+            trigger_key: "D2_PATH_TRAVERSAL".into(),
+            pooled_log_odds: 3.5,   // high predicted prob (~0.97)
+            verdict_correct: false, // actual outcome completely wrong!
+        })
+        .collect();
+    let decay = cal.evaluate_calibration_decay(&drifted_samples, 0.90);
+    assert!(decay.demote_to_shadow && !decay.breach_reasons.is_empty());
+
     Ok(())
 }

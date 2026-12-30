@@ -34,6 +34,10 @@ pub enum Role {
     Issuer,
     /// v4 Discovery by Contradiction: identity observed in authoritative logs before inventory registration.
     Unclassified,
+    /// v5.1 Revision IV §4.2: Vector DBs, enterprise RAG corpora, shared wikis/Jira stores.
+    KnowledgeStore,
+    /// v5.1 Revision IV §4.2: Persistent agent thread checkpoints and MEMORY.md stores.
+    AgentMemory,
 }
 
 impl Role {

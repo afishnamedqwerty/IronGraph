@@ -31,7 +31,7 @@ fn sign(p: &mut SignedPage) {
 #[test]
 fn as_of_cut_and_receiver_restart() -> Result<()> {
     let (trust, pages, registry) = fixture();
-    assert_eq!(registry.kinds().count(), 55);
+    assert_eq!(registry.kinds().count(), 57);
     let path = std::env::temp_dir().join(format!("ig-{}.sqlite", uuid::Uuid::new_v4()));
     let open = || Journal::open(&path, trust.clone(), registry.clone());
     let mut j = open()?;
@@ -1135,6 +1135,10 @@ fn multi_producer_scoped_coverage_and_future_canary_isolation() -> Result<()> {
     let node = |role, tier0, credential| Node {
         role,
         tier0,
+        sink_tier: None,
+        ai_ip_crown_jewel: false,
+        enforced_perimeter: None,
+        vpc_sc_perimeter: None,
         environment: None,
         vault: false,
         credential,
@@ -1391,6 +1395,10 @@ fn tier0_effective_dependency_separated_from_reachability_and_upgraded_d6_d8() -
     let mk = |role, tier0, env: Option<&str>| Node {
         role,
         tier0,
+        sink_tier: None,
+        ai_ip_crown_jewel: false,
+        enforced_perimeter: None,
+        vpc_sc_perimeter: None,
         environment: env.map(String::from),
         vault: false,
         credential: None,

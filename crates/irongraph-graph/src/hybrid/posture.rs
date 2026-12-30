@@ -68,7 +68,9 @@ impl Projection<'_> {
             if node.role == Role::UntrustedContentSource {
                 eligible += 1
             }
-            if Role::Agent.accepts(node.role) && (node.tier0 || paths.contains_key(id)) {
+            if Role::Agent.accepts(node.role)
+                && (node.is_protected_sink() || paths.contains_key(id))
+            {
                 match node.mediation {
                     Some(Mediation::M0) => {
                         reachable_unmediated.insert(id.clone());
@@ -89,7 +91,7 @@ impl Projection<'_> {
                 .trust
                 .nodes
                 .get(&c.to)
-                .is_some_and(|n| n.tier0)
+                .is_some_and(|n| n.is_protected_sink())
                 .then(|| {
                     (
                         &c.to,
@@ -162,10 +164,11 @@ impl Projection<'_> {
 
     pub(super) fn standing(&self, possible: &BTreeSet<String>) -> Standing {
         let mut s = Standing::default();
-        // Seed Tier0_Effective strictly with actual Tier-0 assets—never conflate arbitrary
-        // attacker reachability (`possible`) with operational dependency (irongraph_hybrid.md §6.5).
+        // v5.1 Revision I: Seed `Tier0_Effective` (`standing.protected_dependencies`) EXCLUSIVELY
+        // from `SinkTier::Tier0ControlPlane` — NEVER from `HighValueAsset(_)` so Cedar Rule 5b can
+        // unconditionally issue reversible CAEP revocations on compromised HVA readers.
         for (id, n) in &self.trust.nodes {
-            if n.tier0 {
+            if n.is_tier0_control_plane() {
                 s.protected_dependencies.insert(id.clone());
             }
         }
@@ -183,7 +186,11 @@ impl Projection<'_> {
                     }
                     // A credential authenticating as a Tier-0-capable principal is itself
                     // Tier0_Effective (irongraph_hybrid.md §6.5 / Appendix B #23).
-                    if self.trust.nodes.get(&c.to).is_some_and(|n| n.tier0)
+                    if self
+                        .trust
+                        .nodes
+                        .get(&c.to)
+                        .is_some_and(|n| n.is_tier0_control_plane())
                         || possible.contains(&c.to)
                     {
                         s.protected_dependencies.insert(c.from.clone());
@@ -282,7 +289,7 @@ impl Projection<'_> {
             }
         }
         for (sink, n) in &self.trust.nodes {
-            if !n.tier0 {
+            if !n.is_tier0_control_plane() {
                 continue;
             }
             let old = Self::paths(&adj, sink);

@@ -110,12 +110,15 @@ stateDiagram-v2
 5. **Strict Exit Criteria**:
    - `RETIRED` requires non-empty independent provider read-back evidence (`retire`).
    - `ACCEPTED` requires **two distinct authenticated approvers** and a strict expiry `<= 30 days` (`accept_exception`).
+6. **IdP / Cloud Org-Anchored & Passive DNS/ZTNA Shadow-Sandbox Discovery**:
+   - **IdP & Billing-Root Anchor (`reconcile_idp_org_sandboxes`)**: Anchors brownfield discovery to corporate IdP SSO/OAuth federation (`idp_oauth` `federated_projects`) and cloud org billing roots (`aws_org_iam`). Any standalone testing sandbox authenticated via corporate IdP missing from `trust.expected` / `trust.producers` immediately raises **`DARK_SANDBOX_UNMONITORED`** (`P1` when hosting `HighValueAsset` / `AiModelIp` assets).
+   - **Passive Egress DNS/ZTNA Witness (`reconcile_egress_dns_witness` & `egress_dns_witness` adapter)**: Closes the ~20% gap of unfederated credit-card / local-IAM standalone cloud accounts by inspecting corporate ZTNA/proxy/DNS logs (`*.googleapis.com`, `*.amazonaws.com`, `*.azure.com`) and opening a `DARK_SANDBOX_UNMONITORED` (`Role::Unclassified`) case immediately at `OBSERVED` whenever an endpoint or CI runner authenticates to an unmonitored cloud account/project ID.
 
 ---
 
 ## 5. Multi-Domain Discovery Matrix Across 8 Source Families
 
-Every discovery source operates read-only (agentless wherever possible; signed local export only for endpoint configs/EDR/MDM). Seven production collector adapters ship directly in [deploy/production/providers.py](../deploy/production/providers.py) (`aws_iam`, `aws_org_iam`, `idp_oauth`, `github_cicd`, `vault_audit`, `agent_export`, `device_posture`), each generating transcript-measured `ApiTranscript` conformance metadata and Ed25519-signed `POST /v3/pages` payloads:
+Every discovery source operates read-only (agentless wherever possible; signed local export only for endpoint configs/EDR/MDM). Eight production collector adapters ship directly in [deploy/production/providers.py](../deploy/production/providers.py) (`aws_iam`, `aws_org_iam`, `idp_oauth`, `github_cicd`, `vault_audit`, `agent_export`, `device_posture`, **`egress_dns_witness`**), each generating transcript-measured `ApiTranscript` conformance metadata and Ed25519-signed `POST /v3/pages` payloads:
 
 | Source Family (`Family`) | Shipped Adapter(s) (`providers.py`) | Inventory Enumeration Call | Independent Log Witness Exposing Dark Identities | Lineage Edges Emitted (`ESR v3`) |
 |---|---|---|---|---|
@@ -147,9 +150,11 @@ flowchart LR
 1. **Per-Format Canonicalization** ([crates/irongraph-lineage/src/lib.rs](../crates/irongraph-lineage/src/lib.rs) & [deploy/production/providers.py](../deploy/production/providers.py#L40-L80)):
    - Supports strictly high-entropy machine secret formats (`API_KEY`, `PAT`, `OAUTH_REFRESH`, `JSON_SA_KEY`) with a `16..=65536` byte floor (excluding low-entropy passwords that could be dictionary-attacked).
    - Strips leading/trailing whitespace and `"Bearer "` prefixes; parses and canonically sorts keys for `JSON_SA_KEY` so formatting differences never break cross-placement matching.
-2. **Scoped KMS HMAC Equality (`irongraph.fingerprint.v1`)**:
-   - Edge collectors invoke `python3 deploy/production/providers.py fingerprint <config.json>` sending only the length-delimited SHA-256 preimage to Tenant AWS KMS `GenerateMac`.
-   - Two placements produce the exact same opaque MAC **if and only if** they hold identical canonical secret bytes within the same `(tenant, provider, account, version, format)` scope.
+2. **Format-Agnostic Cross-Account Scoped KMS HMAC Equality (`irongraph.fingerprint.v2`, default)**:
+   - Per-format canonicalizers (`API_KEY`, `PAT`, `OAUTH_REFRESH`, `JSON_SA_KEY`) run *prior* to hashing, while **`format`, `provider`, `account`, and `version` are omitted from the HMAC preimage**:
+     $$\text{Preimage}_{v2} = \text{SHA-256}\bigl(\text{"irongraph.fingerprint.v2"} \parallel \text{len}(\text{tenant}) \parallel \text{tenant} \parallel \text{len}(\text{canonical}) \parallel \text{canonical}\bigr)$$
+   - A secret scanned from Vault KV as `API_KEY` and from a standalone sandbox `.env` as `PAT` (`Bearer ...`) produces the **exact same opaque 32-byte MAC** under Tenant AWS KMS `GenerateMac`, while `provider`, `account`, `version`, `detected_format`, and `fingerprint_version` travel as plaintext metadata on the signed edge.
+   - **Mixed-Version Fleet Guard (`fingerprint_join_assurance`)**: During rolling `v1 → v2` upgrades, cross-version `COPIED_OUT` joins automatically downgrade to `ConnectorAssurance::Advisory` rather than silently reporting zero sprawl.
 3. **`COPIED_OUT` vs. `DUPLICATED` Classification**:
    - **`COPIED_OUT`**: Identical KMS HMAC fingerprint observed after a Vault read and a subsequent write to a CI runner, Git repo, or laptop.
    - **`DUPLICATED`**: Distinct KMS HMAC fingerprints authenticating as the same target principal.

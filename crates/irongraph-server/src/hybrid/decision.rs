@@ -42,15 +42,22 @@ pub(super) fn review(
         .as_ref()
         .map_err(|_| anyhow::anyhow!("invalid shadow policy"))?;
     let current = graph.faults.is_empty() && graph.covered_through == Some(view.at);
-    // Tier0_Effective reflects operational Tier-0 dependency (never mere attacker reachability).
+    // Tier0_Effective reflects strictly `Tier0ControlPlane` operational dependency — NEVER
+    // `HighValueAsset(_)` so Cedar Rule 5b can unconditionally issue reversible CAEP revocations.
     let protected = !current
         || [target, &signal.subject].iter().any(|id| {
-            trust.nodes.get(*id).is_some_and(|n| n.tier0)
+            trust
+                .nodes
+                .get(*id)
+                .is_some_and(irongraph_lineage::Node::is_tier0_control_plane)
                 || graph.standing.protected_dependencies.contains(*id)
         });
     let reach_status = if !current {
         "UNKNOWN_STALE"
-    } else if graph.witnesses.contains_key(target) || graph.witnesses.contains_key(&signal.subject)
+    } else if graph.witnesses.contains_key(target)
+        || graph.witnesses.contains_key(&signal.subject)
+        || graph.hva_witnesses.contains_key(target)
+        || graph.hva_witnesses.contains_key(&signal.subject)
     {
         "REACHABLE_WITHIN_HORIZON"
     } else if graph.possible.contains(target) || graph.possible.contains(&signal.subject) {
@@ -70,7 +77,7 @@ pub(super) fn review(
         .map(|e| view.at.saturating_sub(e.verified_since).max(0) / 86400)
         .min()
         .unwrap_or(0);
-    let data = json!({
+    let mut data = json!({
         "reach_status":reach_status,
         "all_relevant_sources_fresh":current,"open_d4_in_region":!graph.faults.is_empty(),"trust_edge_age_hours":0,
         "actor_probationary":true,"canary_touched":false,
@@ -90,6 +97,26 @@ pub(super) fn review(
         "playbook_action_reversible":false,"quorum_service_verified":false,"quorum_distinct_signers":0,
         "quorum_all_signers_tier0_ic":false
     });
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("trigger_d2".into(), json!(code.starts_with("D2")));
+        obj.insert("trigger_d8".into(), json!(code.starts_with("D8")));
+        obj.insert("hard_behavioral_posture_anomaly".into(), json!(false));
+        obj.insert(
+            "cryptographic_unattested_external_posture".into(),
+            json!(false),
+        );
+        obj.insert("caep_cooldown_active_15m".into(), json!(false));
+        obj.insert(
+            "target_standard_employee_session".into(),
+            json!(
+                !protected
+                    && trust
+                        .nodes
+                        .get(target)
+                        .is_some_and(|n| n.role == irongraph_esr::Role::Human)
+            ),
+        );
+    }
     let allowed = pdp.shadow(action, target, Some(protected), data.clone())?;
     Ok(
         json!({"action":action,"target":target,"protected":protected,"context":data,

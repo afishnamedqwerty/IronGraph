@@ -112,6 +112,10 @@ impl DarkIdentityCase {
         Node {
             role: Role::Unclassified,
             tier0: false,
+            sink_tier: None,
+            ai_ip_crown_jewel: false,
+            enforced_perimeter: None,
+            vpc_sc_perimeter: None,
             environment: None,
             vault: false,
             credential: self.effective_credential(i64::MIN),
@@ -455,4 +459,157 @@ pub fn compute_completeness_metrics(
         dormant_placement_exposure_bp,
         meets_l4_targets,
     }
+}
+
+/// Cloud project, account, or standalone AI testing sandbox discovered via corporate IdP
+/// SSO/OAuth federation or cloud organization billing-root enumeration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FederatedCloudEnv {
+    pub env_id: String,
+    pub scope: String,
+    pub provider: String,
+    /// Authoritative discovery anchor: e.g. `"idp_sso_federation"` or `"cloud_org_billing_root"`.
+    pub anchor_source: String,
+    /// E.g. `"prod"`, `"staging"`, `"test_sandbox"`.
+    pub environment_class: String,
+    pub hosts_ai_ip_crown_jewel: bool,
+    pub first_seen: i64,
+}
+
+/// Discovery-by-Contradiction finding raised whenever an IdP-authenticated or billing-linked
+/// cloud environment/sandbox is absent from `trust.expected` / `trust.producers`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnmonitoredSandboxFinding {
+    pub code: String,
+    pub env_id: String,
+    pub scope: String,
+    pub anchor_source: String,
+    pub environment_class: String,
+    pub hosts_ai_ip_crown_jewel: bool,
+    pub priority: String,
+    pub dark_case: DarkIdentityCase,
+}
+
+/// Anchor brownfield discovery to corporate IdP SSO/OAuth federation and cloud org billing roots:
+/// any standalone testing environment or cloud project authenticated via corporate IdP that is
+/// missing from `trust.expected` / `trust.producers` immediately emits a Discovery-by-Contradiction
+/// `DARK_SANDBOX_UNMONITORED` finding (P1 when hosting `AI_IP_CROWN_JEWEL` model/eval assets).
+pub fn reconcile_idp_org_sandboxes(
+    trust: &Trust,
+    observed_envs: &[FederatedCloudEnv],
+    now: i64,
+) -> Vec<UnmonitoredSandboxFinding> {
+    let monitored_scopes: BTreeSet<&str> = trust
+        .expected
+        .values()
+        .map(|e| e.scope.as_str())
+        .chain(trust.producers.values().map(|p| p.scope.as_str()))
+        .collect();
+    let mut findings = Vec::new();
+    for env in observed_envs {
+        if monitored_scopes.contains(env.scope.as_str())
+            || trust.expected.contains_key(&env.env_id)
+            || trust.producers.contains_key(&env.env_id)
+        {
+            continue;
+        }
+        let mut dark_case = DarkIdentityCase::new_observed(
+            env.env_id.clone(),
+            env.anchor_source.clone(),
+            Some(if env.anchor_source == "idp_sso_federation" {
+                Family::Idp
+            } else {
+                Family::CloudIam
+            }),
+            Some(env.scope.clone()),
+            env.first_seen.min(now),
+            format!("unmonitored_federated_env:{}:{}", env.provider, env.scope),
+        );
+        if env.hosts_ai_ip_crown_jewel {
+            dark_case.set_tier0_reach(true);
+        }
+        findings.push(UnmonitoredSandboxFinding {
+            code: "DARK_SANDBOX_UNMONITORED".to_string(),
+            env_id: env.env_id.clone(),
+            scope: env.scope.clone(),
+            anchor_source: env.anchor_source.clone(),
+            environment_class: env.environment_class.clone(),
+            hosts_ai_ip_crown_jewel: env.hosts_ai_ip_crown_jewel,
+            priority: if env.hosts_ai_ip_crown_jewel {
+                "P1".to_string()
+            } else {
+                "P2".to_string()
+            },
+            dark_case,
+        });
+    }
+    findings
+}
+
+/// Passive corporate ZTNA / egress proxy / DNS log observation pointing to a cloud control-plane
+/// or API endpoint (`*.googleapis.com`, `*.amazonaws.com`, `*.azure.com`) carrying a project/account ID.
+/// Closes the ~20% gap of unfederated credit-card / local-IAM standalone cloud sandboxes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EgressDnsWitness {
+    pub source_principal: String,
+    pub cloud_provider: String,
+    pub target_host: String,
+    pub observed_account_or_project: String,
+    pub observed_at: i64,
+}
+
+/// Reconcile passive DNS/ZTNA egress witnesses against `trust.expected` / `trust.producers`:
+/// any corporate endpoint or CI runner authenticating to an unmonitored cloud account/project ID
+/// opens a `DARK_SANDBOX_UNMONITORED` (`Role::Unclassified`) case immediately at `OBSERVED`.
+pub fn reconcile_egress_dns_witness(
+    trust: &Trust,
+    witnesses: &[EgressDnsWitness],
+    now: i64,
+) -> Vec<UnmonitoredSandboxFinding> {
+    let monitored_scopes: BTreeSet<&str> = trust
+        .expected
+        .values()
+        .map(|e| e.scope.as_str())
+        .chain(trust.producers.values().map(|p| p.scope.as_str()))
+        .collect();
+    let mut findings = Vec::new();
+    for w in witnesses {
+        let is_cloud_api = w.target_host.ends_with(".googleapis.com")
+            || w.target_host.ends_with(".amazonaws.com")
+            || w.target_host.ends_with(".azure.com")
+            || w.target_host.ends_with(".management.azure.com");
+        if !is_cloud_api {
+            continue;
+        }
+        let scope = format!("{}:{}", w.cloud_provider, w.observed_account_or_project);
+        if monitored_scopes.contains(scope.as_str())
+            || monitored_scopes.contains(w.observed_account_or_project.as_str())
+            || trust.expected.contains_key(&w.observed_account_or_project)
+            || trust.producers.contains_key(&w.observed_account_or_project)
+        {
+            continue;
+        }
+        let dark_case = DarkIdentityCase::new_observed(
+            w.observed_account_or_project.clone(),
+            "egress_dns_witness".to_string(),
+            Some(Family::Endpoint),
+            Some(scope.clone()),
+            w.observed_at.min(now),
+            format!(
+                "egress_dns_witness:{}:{}->{}",
+                w.source_principal, w.target_host, w.observed_account_or_project
+            ),
+        );
+        findings.push(UnmonitoredSandboxFinding {
+            code: "DARK_SANDBOX_UNMONITORED".to_string(),
+            env_id: w.observed_account_or_project.clone(),
+            scope,
+            anchor_source: "egress_dns_witness".to_string(),
+            environment_class: "unfederated_shadow_sandbox".to_string(),
+            hosts_ai_ip_crown_jewel: false,
+            priority: "P1".to_string(),
+            dark_case,
+        });
+    }
+    findings
 }
