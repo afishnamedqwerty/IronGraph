@@ -23,10 +23,29 @@ from pathlib import Path
 import platform
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def find_irongraph_bin() -> str:
+    env_bin = os.environ.get("IRONGRAPH_SERVER_BIN")
+    candidates = [
+        Path(env_bin) if env_bin else None,
+        ROOT / "target/release/irongraph-server",
+        ROOT / "target/debug/irongraph-server",
+    ]
+    for cand in candidates:
+        if cand and cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    which = shutil.which("irongraph-server")
+    if which:
+        return which
+    raise FileNotFoundError("irongraph-server binary not found for ML-DSA-87 DPoP operations")
 
 FORBIDDEN_AMBIENT_ENV = (
     "AWS_ACCESS_KEY_ID",
@@ -88,14 +107,12 @@ def inspect_device_cert(cert_path: Path, expected_device_uri: str) -> tuple[str,
         input=pub_pem,
         stderr=subprocess.PIPE,
     )
-    if len(pub_der) == 44 and "ED25519" in text.upper():
-        alg = "EdDSA"
-        raw_pub = pub_der[-32:]
-    elif len(pub_der) == 91 and pub_der[-65] == 0x04:
+    if len(pub_der) == 91 and pub_der[-65] == 0x04:
         alg = "ES256"
         raw_pub = pub_der[-65:]
     else:
-        alg = "ES256" if "prime256v1" in text or "P-256" in text else "EdDSA"
+        require("ED25519" not in text.upper(), "Ed25519 device certificates are retired; use ML-DSA-87 or ES256")
+        alg = "ES256" if "prime256v1" in text or "P-256" in text else "ML-DSA-87"
         raw_pub = pub_der
     jkt = hashlib.sha256(raw_pub).hexdigest()
     dates = subprocess.check_output(
@@ -116,10 +133,11 @@ def inspect_device_cert(cert_path: Path, expected_device_uri: str) -> tuple[str,
 def create_rehearsal_cert_and_dpop_key(
     out_dir: Path, device_uri: str, upn: str, alg: str = "ES256"
 ) -> tuple[Path, Path, str]:
-    """Generate a local-only P-256 (ES256) or Ed25519 key + self-signed cert strictly for `--rehearsal`."""
+    """Generate a local-only ML-DSA-87 (FIPS 204) or P-256 (ES256) key + rehearsal cert."""
     rehearsal_dir = out_dir / "rehearsal_ephemeral"
     rehearsal_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     key_path = rehearsal_dir / "device_dpop.pem"
+    pub_path = rehearsal_dir / "device_dpop.pub.pem"
     cert_path = rehearsal_dir / "device_cert.pem"
     ext_path = rehearsal_dir / "san.cnf"
     ext_path.write_text(
@@ -129,14 +147,58 @@ def create_rehearsal_cert_and_dpop_key(
         f"extendedKeyUsage=clientAuth\n",
         encoding="utf-8",
     )
-    if alg == "ES256":
-        keygen_cmd = [
+    if alg == "ML-DSA-87":
+        # Generate FIPS 204 ML-DSA-87 DPoP keypair + companion P-256 mTLS rehearsal cert carrying SAN URI
+        for p in (key_path, pub_path):
+            if p.exists():
+                p.unlink()
+        pub_hex = subprocess.check_output(
+            [
+                find_irongraph_bin(),
+                "pqc",
+                "keygen",
+                "--priv-out",
+                str(key_path),
+                "--pub-out",
+                str(pub_path),
+                "--pub-hex",
+            ],
+            stderr=subprocess.PIPE,
+        ).decode("utf-8").strip()
+        key_path.chmod(0o600)
+        tls_key = rehearsal_dir / "device_tls_p256.pem"
+        subprocess.run(
+            [
+                "openssl", "genpkey", "-algorithm", "EC",
+                "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(tls_key),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        tls_key.chmod(0o600)
+        subprocess.run(
+            [
+                "openssl", "req", "-new", "-x509", "-key", str(tls_key),
+                "-out", str(cert_path), "-days", "1", "-config", str(ext_path),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        cert_path.chmod(0o600)
+        raw_pub = bytes.fromhex(pub_hex)
+        return cert_path, key_path, hashlib.sha256(raw_pub).hexdigest()
+
+    subprocess.run(
+        [
             "openssl", "genpkey", "-algorithm", "EC",
             "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(key_path),
-        ]
-    else:
-        keygen_cmd = ["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(key_path)]
-    subprocess.run(keygen_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
     key_path.chmod(0o600)
     subprocess.run(
         [
@@ -152,22 +214,26 @@ def create_rehearsal_cert_and_dpop_key(
         ["openssl", "pkey", "-in", str(key_path), "-pubout", "-outform", "DER"],
         stderr=subprocess.PIPE,
     )
-    raw_pub = pub_der[-65:] if alg == "ES256" else pub_der[-32:]
+    raw_pub = pub_der[-65:]
     return cert_path, key_path, hashlib.sha256(raw_pub).hexdigest()
 
 
 def self_test_dpop(key_path: Path, htu: str, alg: str = "ES256") -> dict:
-    """Sign and verify an RFC 9449 DPoP proof (`typ: dpop+jwt`, `ES256` or `EdDSA`)."""
-    pub_der = subprocess.check_output(
-        ["openssl", "pkey", "-in", str(key_path), "-pubout", "-outform", "DER"],
-        stderr=subprocess.PIPE,
-    )
-    if alg == "ES256":
+    """Sign and verify an RFC 9449 DPoP proof (`typ: dpop+jwt`, `ML-DSA-87` or `ES256`)."""
+    if alg == "ML-DSA-87":
+        pub_hex = subprocess.check_output(
+            [find_irongraph_bin(), "pqc", "pubout", "--key", str(key_path), "--hex"],
+            stderr=subprocess.PIPE,
+        ).decode("utf-8").strip()
+        raw_pub = bytes.fromhex(pub_hex)
+        require(len(raw_pub) == 2592, "expected 2,592-byte ML-DSA-87 public key")
+    else:
+        pub_der = subprocess.check_output(
+            ["openssl", "pkey", "-in", str(key_path), "-pubout", "-outform", "DER"],
+            stderr=subprocess.PIPE,
+        )
         require(len(pub_der) == 91 and pub_der[-65] == 0x04, "expected P-256 SPKI DER key")
         raw_pub = pub_der[-65:]
-    else:
-        require(len(pub_der) == 44, "expected Ed25519 SPKI DER key")
-        raw_pub = pub_der[-32:]
     now = int(time.time())
     proof = {
         "spec": "rfc-9449-dpop",
@@ -185,12 +251,29 @@ def self_test_dpop(key_path: Path, htu: str, alg: str = "ES256") -> dict:
         sig = Path(tmp) / "sig"
         pub = Path(tmp) / "pub.pem"
         msg.write_bytes(payload)
-        subprocess.run(
-            ["openssl", "pkey", "-in", str(key_path), "-pubout", "-out", str(pub)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
-        if alg == "ES256":
+        if alg == "ML-DSA-87":
+            ig_bin = find_irongraph_bin()
+            subprocess.run(
+                [ig_bin, "pqc", "pubout", "--key", str(key_path), "--out", str(pub)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                [ig_bin, "pqc", "sign", "--key", str(key_path), "--in", str(msg), "--out", str(sig)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                [ig_bin, "pqc", "verify", "--pub", str(pub), "--in", str(msg), "--sig", str(sig)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+        else:
+            subprocess.run(
+                ["openssl", "pkey", "-in", str(key_path), "-pubout", "-out", str(pub)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
             subprocess.run(
                 ["openssl", "dgst", "-sha256", "-sign", str(key_path), "-out", str(sig), str(msg)],
                 check=True,
@@ -198,17 +281,6 @@ def self_test_dpop(key_path: Path, htu: str, alg: str = "ES256") -> dict:
             )
             subprocess.run(
                 ["openssl", "dgst", "-sha256", "-verify", str(pub), "-signature", str(sig), str(msg)],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
-        else:
-            subprocess.run(
-                ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key_path), "-in", str(msg), "-out", str(sig)],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
-            subprocess.run(
-                ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(pub), "-in", str(msg), "-sigfile", str(sig)],
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
@@ -235,8 +307,10 @@ def enroll(args: argparse.Namespace) -> dict:
     dpop_test = None
     if args.rehearsal:
         cert_path, key_path, jkt = create_rehearsal_cert_and_dpop_key(out_dir, device_uri, args.upn, args.key_alg)
-        alg, cert_jkt, valid_from, valid_until = inspect_device_cert(cert_path, device_uri)
-        require(cert_jkt == jkt, "rehearsal cert thumbprint mismatch")
+        cert_alg, cert_jkt, valid_from, valid_until = inspect_device_cert(cert_path, device_uri)
+        alg = args.key_alg
+        if alg == "ES256":
+            require(cert_jkt == jkt and cert_alg == "ES256", "rehearsal cert thumbprint mismatch")
         dpop_handle = f"rehearsal-file:{key_path}"
         hw_non_exportable = False
         backend_label = f"REHEARSAL_SOFTWARE_ONLY({backend}:{alg})"
@@ -350,7 +424,7 @@ def main() -> None:
     e.add_argument("--sts-url", required=True)
     e.add_argument("--cert", type=Path, default=None)
     e.add_argument("--dpop-key-handle", default="")
-    e.add_argument("--key-alg", choices=["ES256", "EdDSA"], default="ES256", help="Hardware key algorithm (TPM 2.0 / Apple SE default: ES256)")
+    e.add_argument("--key-alg", choices=["ML-DSA-87", "ES256"], default="ES256", help="Hardware/DPoP key algorithm (CNSA 2.0 ML-DSA-87 or TPM 2.0 / Apple SE ES256)")
     e.add_argument("--vpc-sc-perimeter", default="vpcsc-ai-crown-jewel-default", help="Required Cloud VPC-SC perimeter ID for prod and non-prod AI environments")
     e.add_argument("--rehearsal", action="store_true", help="Generate ephemeral software cert/key for CI rehearsal only")
     e.add_argument("--out-dir", type=Path, required=True)

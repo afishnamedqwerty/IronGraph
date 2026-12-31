@@ -1,9 +1,15 @@
-//! Common, domain-separated messages. Trust anchors are configuration, never envelope fields.
+//! Common, domain-separated messages signed with NIST FIPS 204 ML-DSA-87.
+//! Trust anchors are configuration, never envelope fields.
+pub mod pqc;
 use anyhow::{ensure, Result};
-use ring::signature::{Ed25519KeyPair, UnparsedPublicKey, ED25519};
+pub use pqc::{
+    serde_pub_sig_pairs, serde_sig_bytes, verify_ml_dsa_87, MlDsa87KeyPair, MlDsa87PublicKey,
+    PubKey, ML_DSA_87_ALG_NAME, ML_DSA_87_PK_LEN, ML_DSA_87_SIG_LEN, ML_DSA_87_SK_LEN,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// 32-byte SHA-256 digest, nonce, manifest hash, or public-key thumbprint (`jkt`).
 pub type Key = [u8; 32];
 
 pub trait Message: Serialize {
@@ -20,6 +26,7 @@ pub struct Signed<T> {
     pub issued: i64,
     pub expires: i64,
     pub body: T,
+    #[serde(with = "pqc::serde_sig_bytes")]
     pub signature: Vec<u8>,
 }
 impl<T: Message> Signed<T> {
@@ -39,7 +46,7 @@ impl<T: Message> Signed<T> {
         issued: i64,
         expires: i64,
         body: T,
-        key: &Ed25519KeyPair,
+        key: &MlDsa87KeyPair,
     ) -> Result<Self> {
         let mut m = Self {
             tenant: tenant.into(),
@@ -49,7 +56,7 @@ impl<T: Message> Signed<T> {
             body,
             signature: vec![],
         };
-        m.signature = key.sign(&m.bytes()?).as_ref().to_vec();
+        m.signature = key.sign(&m.bytes()?)?;
         Ok(m)
     }
     pub fn verify(
@@ -58,7 +65,7 @@ impl<T: Message> Signed<T> {
         audience: &str,
         now: i64,
         max_age: i64,
-        key: &Key,
+        key: &PubKey,
     ) -> Result<()> {
         ensure!(
             !tenant.is_empty()
@@ -71,8 +78,7 @@ impl<T: Message> Signed<T> {
                 && self.expires - self.issued <= max_age,
             "wrong domain or expired message"
         );
-        UnparsedPublicKey::new(&ED25519, key)
-            .verify(&self.bytes()?, &self.signature)
+        key.verify(&self.bytes()?, &self.signature)
             .map_err(|_| anyhow::anyhow!("invalid message signature"))
     }
 }
@@ -89,7 +95,7 @@ macro_rules! message{
 message!(Authority,"authority.snapshot.v1",{
     context:String, subject:String, class:String, runtime:String, tool:String,
     manifest:Key, downstream:String, operation:String, target:String, args_digest:Key,
-    sender:Key, policy_epoch:i64, graph_revision:u64, nonce:Key, protected:bool
+    sender:PubKey, policy_epoch:i64, graph_revision:u64, nonce:Key, protected:bool
 });
 message!(Usage,"graph.edge_usage.v1",{
     authority:Key, nonce:Key, context:String, downstream:String, operation:String,target:String,

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Zero-touch enterprise onboarding for IronGraph v4:
+# Zero-touch enterprise onboarding for IronGraph v5.1 (NIST FIPS 204 ML-DSA-87):
 #   1. Validates toolchain & builds locked release binaries (unless --skip-build)
-#   2. Generates 12 separated offline Ed25519 keys, conformance packs, & schema-verified trust.json
-#   3. Packages & Ed25519-signs the release bundle (`igctl.py package`)
+#   2. Generates 12 separated offline ML-DSA-87 keys, conformance packs, & schema-verified trust.json
+#   3. Packages & ML-DSA-87-signs the release bundle (`igctl.py package`)
 #   4. Installs into PREFIX with full `igctl.py doctor` verification:
-#        - Ed25519 manifest signature & SHA-256 verification
-#        - 55 ESR v3 kinds + 11 Cedar v4.1 actions + 8 Frontier Ensemble invariants + 4 symbolic theorems
+#        - ML-DSA-87 manifest signature & SHA-256 verification
+#        - 57 ESR v3 kinds + 11 Cedar v4.1 actions + 8 Frontier Ensemble invariants + 4 symbolic theorems
 #        - `hybrid check-config` (tenant, conformance digests, key separation, service roles)
 #   5. Validates generated systemd service unit (`service.sh check`)
 #
@@ -65,14 +65,14 @@ else
   }
 fi
 
-echo "==> [2/5] Generating separated offline Ed25519 keys, conformance packs, & trust.json"
+echo "==> [2/5] Generating separated offline ML-DSA-87 (FIPS 204) keys, conformance packs, & trust.json"
 python3 "$PROD/bootstrap_tenant.py" \
   --tenant "$TENANT" \
   --bootstrap-dir "$BOOTSTRAP_DIR" \
   --prefix "$PREFIX" \
   --aws-account "$AWS_ACCOUNT" >/dev/null
 
-echo "==> [3/5] Packaging & Ed25519-signing release bundle"
+echo "==> [3/5] Packaging & ML-DSA-87-signing release bundle"
 RELEASE_BUNDLE="$BOOTSTRAP_DIR/release-bundle"
 python3 "$PROD/igctl.py" package \
   --output "$RELEASE_BUNDLE" \

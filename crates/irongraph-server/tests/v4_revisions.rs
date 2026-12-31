@@ -51,7 +51,7 @@ use irongraph_server::hybrid::migration::{
 };
 use irongraph_server::hybrid::Journal;
 use irongraph_server::{build_router, IronGraphPipeline};
-use ring::signature::{Ed25519KeyPair, KeyPair};
+use irongraph_wire::{MlDsa87KeyPair, PubKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,12 +66,12 @@ fn reg() -> Registry {
     Registry::compile(&contracts).unwrap()
 }
 
-fn kp(seed: u8) -> Ed25519KeyPair {
-    Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
+fn kp(seed: u8) -> MlDsa87KeyPair {
+    MlDsa87KeyPair::from_seed(&[seed; 32])
 }
 
-fn sign_page(page: Page, k: &Ed25519KeyPair) -> SignedPage {
-    let sig = hex::encode(k.sign(&page.signing_bytes().unwrap()).as_ref());
+fn sign_page(page: Page, k: &MlDsa87KeyPair) -> SignedPage {
+    let sig = hex::encode(k.sign(&page.signing_bytes().unwrap()).unwrap());
     SignedPage {
         page,
         signature: sig,
@@ -1129,7 +1129,7 @@ fn standing_trust_ladders_and_seven_state_safe_migration_controller() -> Result<
 
     // Signed Action Catalogue (reversible & non-Tier-0 only for unattended!)
     let k_cat = kp(71);
-    let cat_pub: [u8; 32] = k_cat.public_key().as_ref().try_into().unwrap();
+    let cat_pub = k_cat.public_key().clone();
     let catalogue = SignedActionCatalogue::sign(
         "v4.0",
         BTreeMap::from([(
@@ -1253,7 +1253,7 @@ fn standing_trust_ladders_and_seven_state_safe_migration_controller() -> Result<
     // Verify requires ZK-safe dual proof: provider read-back disabled + >=24h zero-auth audit window
     // + <=0 error delta + signed acked CAEP 1.0 (zero raw customer secret replay!).
     let k_caep = kp(72);
-    let caep_pub: [u8; 32] = k_caep.public_key().as_ref().try_into().unwrap();
+    let caep_pub = k_caep.public_key().clone();
     let mut caep = CaepEvent::sign_new(
         "credential-change",
         "acme",
@@ -1929,7 +1929,7 @@ fn comments_zk_migration_dual_proof_and_non_caep_fallback() -> Result<()> {
 fn comments_metr_cedar_invariants_depthsimplex_one_way_ratchet_and_collusion() -> Result<()> {
     let pdp = FrontierEnsemblePdp::load()?;
     let k_enc = kp(91);
-    let enc_pub: [u8; 32] = k_enc.public_key().as_ref().try_into().unwrap();
+    let enc_pub = k_enc.public_key().clone();
 
     let clean_tel = SignedCognitiveTelemetry::sign(
         CognitiveTelemetryPayload {
@@ -2298,7 +2298,7 @@ async fn unified_control_plane_endpoints_metrics_and_8_invariant_encapsulation()
     let pdp = FrontierEnsemblePdp::load()?;
     pdp.verify_policy_assurance()?;
     let k_enc = kp(62);
-    let enc_pub: [u8; 32] = k_enc.public_key().as_ref().try_into().unwrap();
+    let enc_pub = k_enc.public_key().clone();
     let clean_tel = SignedCognitiveTelemetry::sign(
         CognitiveTelemetryPayload {
             txn_token_jti: "jti-unified-1".into(),
@@ -2398,17 +2398,14 @@ async fn fortune500_p0_p1_pep_daemon_es256_trust_epoch_live_calibrator_and_wfq()
     use irongraph_server::pep::{
         pep_router, IdJagExchangeRequest, M1EgressApiRequest, PepConfig, PepEvalRequest, PepState,
     };
-    use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 
     let now = chrono::Utc::now().timestamp();
     let [k_iam, k_app1, k_app2, k_prov, k_wl, k_issuer, k_orch, k_idp, k_caep, k_enc, k_graph] =
         [71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81].map(kp);
-    let m1_pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
-        .unwrap()
-        .as_ref()
-        .to_vec();
-    let k_m1 = Ed25519KeyPair::from_pkcs8_maybe_unchecked(&m1_pkcs8).unwrap();
-    let pub32 = |k: &Ed25519KeyPair| -> [u8; 32] { k.public_key().as_ref().try_into().unwrap() };
+    let k_m1 = MlDsa87KeyPair::generate()?;
+    let m1_sk_bytes = k_m1.to_bytes();
+    let pub32 = |k: &MlDsa87KeyPair| -> PubKey { k.public_key().clone() };
 
     // 1. Live `ig-gatehouse-pep` daemon (two replicas sharing one linearizable CAS store!)
     let valid_coaz = CoazMetaDescriptor {
@@ -2442,7 +2439,7 @@ async fn fortune500_p0_p1_pep_daemon_es256_trust_epoch_live_calibrator_and_wfq()
         graph_delta_bearer: None,
         usage_ingress_url: None,
         usage_ingress_bearer: None,
-        m1_broker_pkcs8: Some(m1_pkcs8),
+        m1_broker_secret_key: Some(m1_sk_bytes),
     };
     let shared_cas = SharedAtomicCasStore::default();
     let pep_a = pep_router(PepState::new(pep_cfg.clone(), shared_cas.clone())?);
@@ -2534,6 +2531,7 @@ async fn fortune500_p0_p1_pep_daemon_es256_trust_epoch_live_calibrator_and_wfq()
             device_uri: "urn:irongraph:device:11223344-5566-7788-99aa-bbccddeeff00".into(),
             hardware_backend: "APPLE_SECURE_ENCLAVE".into(),
             hardware_sender_key: p256_jkt,
+            ml_dsa_87_public_key: None,
             es256_public_key: Some(p256_pub.clone()),
             hardware_key_non_exportable: true,
             mdm_compliant: true,
@@ -2649,7 +2647,7 @@ async fn fortune500_p0_p1_pep_daemon_es256_trust_epoch_live_calibrator_and_wfq()
                     operation: "write".into(),
                     target_saas: "billing-api".into(),
                     agent_sent_static_secret: false,
-                    sender_key: p256_jkt,
+                    sender_key: pub32(&k_wl),
                     decision: AuthZenDecision {
                         verdict: GatewayVerdict::Permit,
                         reason: "PERMIT".into(),
@@ -3085,6 +3083,7 @@ async fn incident_ai_sandbox_exfiltration_full_hardening() -> Result<()> {
         device_uri: "urn:irongraph:device:550e8400-e29b-41d4-a716-446655440000".into(),
         hardware_backend: "APPLE_SECURE_ENCLAVE".into(),
         hardware_sender_key: hw_key.sender_id(),
+        ml_dsa_87_public_key: None,
         es256_public_key: Some(p256_pub.clone()),
         hardware_key_non_exportable: true,
         mdm_compliant: true,
@@ -3412,6 +3411,7 @@ async fn v5_1_saif_hva_oms_swarm_and_resilience_closures() -> Result<()> {
             device_uri: "urn:irongraph:device:11111111-2222-3333-4444-555555555555".into(),
             hardware_backend: "TPM2.0".into(),
             hardware_sender_key: hw_key.sender_id(),
+            ml_dsa_87_public_key: None,
             es256_public_key: Some(p256_pub),
             hardware_key_non_exportable: true,
             mdm_compliant: true,
@@ -3489,7 +3489,7 @@ async fn v5_1_saif_hva_oms_swarm_and_resilience_closures() -> Result<()> {
     // --- REV-2.1: Physically Isolated Layer 2 Planner Enclave vs Compromised Executor ---
     let k_planner = kp(92);
     let k_executor = kp(93);
-    let planner_pub: [u8; 32] = k_planner.public_key().as_ref().try_into().unwrap();
+    let planner_pub = k_planner.public_key().clone();
     let planner_spiffe = "spiffe://corp.internal/ns/agents/sa/triage-planner";
     let executor_spiffe = "spiffe://corp.internal/ns/agents/sa/triage-executor";
     let raw_args = br#"{"repo":"core","action":"read"}"#;
@@ -3513,7 +3513,7 @@ async fn v5_1_saif_hva_oms_swarm_and_resilience_closures() -> Result<()> {
 
     // --- REV-2.2: OMS v1.0 Detached Signature + Zero-Pickle `safetensors`-Only Ban ---
     let k_pub = kp(94);
-    let pub_key: [u8; 32] = k_pub.public_key().as_ref().try_into().unwrap();
+    let pub_key = k_pub.public_key().clone();
     let sha_a = "a".repeat(64);
     let good_oms = OmsModelSupplyChainBundle {
         oms_spec_version: "1.0".into(),

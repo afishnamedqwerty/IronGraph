@@ -3,7 +3,6 @@
 pub mod gateway;
 use anyhow::{ensure, Context, Result};
 pub use gateway::*;
-use ring::signature::{UnparsedPublicKey, ED25519};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,7 +11,9 @@ use std::{
     path::Path,
 };
 
-pub use irongraph_wire::{hash, Authority, Containment, Key, Signed, Usage};
+pub use irongraph_wire::{
+    hash, Authority, Containment, Key, MlDsa87KeyPair, MlDsa87PublicKey, PubKey, Signed, Usage,
+};
 
 /// Default Gatehouse v2 revision window (Fix 1 / Defect 11): accept concurrent tasks within
 /// `W = 50` revisions or `120 s` of the highest seen for `(tenant, audience, subject)`.
@@ -157,7 +158,8 @@ pub struct ApprovalGrant {
     pub args_digest: Key,
     pub issued: i64,
     pub expires: i64,
-    pub signatures: Vec<(Key, Vec<u8>)>,
+    #[serde(with = "irongraph_wire::serde_pub_sig_pairs")]
+    pub signatures: Vec<(PubKey, Vec<u8>)>,
 }
 
 impl ApprovalGrant {
@@ -185,7 +187,7 @@ pub struct Task {
     pub subject: String,
     pub class: String,
     pub instance: String,
-    pub sender: Key,
+    pub sender: PubKey,
     pub tool: String,
     pub manifest: Key,
     pub target: String,
@@ -202,9 +204,12 @@ pub struct Task {
 pub struct Proof {
     pub authority: Signed<Authority>,
     pub task: Task,
+    #[serde(with = "irongraph_wire::serde_sig_bytes")]
     pub issuer: Vec<u8>,
+    #[serde(with = "irongraph_wire::serde_sig_bytes")]
     pub sender: Vec<u8>,
-    pub approvals: Vec<(Key, Vec<u8>)>,
+    #[serde(with = "irongraph_wire::serde_pub_sig_pairs")]
+    pub approvals: Vec<(PubKey, Vec<u8>)>,
     /// Fix 3: Optional 15-min pre-signed human approval grant against which the 60 s task is minted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_grant: Option<ApprovalGrant>,
@@ -226,9 +231,9 @@ pub struct Policy {
     pub audience: String,
     pub epoch: i64,
     pub expires: i64,
-    pub issuer: Key,
-    pub graph_key: Key,
-    pub approvers: BTreeSet<Key>,
+    pub issuer: PubKey,
+    pub graph_key: PubKey,
+    pub approvers: BTreeSet<PubKey>,
     pub tools: BTreeMap<String, Tool>,
 }
 impl irongraph_wire::Message for Policy {
@@ -237,10 +242,10 @@ impl irongraph_wire::Message for Policy {
 
 /// Bind the actual operation handed to the executor, including its exact encoded bytes.
 /// Only the receiver's typed, validated arguments should enter this interface.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Invocation<'a> {
     /// Public key established by the receiver's authenticated transport.
-    pub authenticated_sender: Key,
+    pub authenticated_sender: PubKey,
     pub downstream: &'a str,
     pub operation: &'a str,
     pub context: &'a str,
@@ -256,10 +261,8 @@ impl Task {
         Ok(serde_json::to_vec(&("gatehouse.task.v2", purpose, self))?)
     }
 }
-fn verify(key: &Key, data: &[u8], sig: &[u8]) -> bool {
-    UnparsedPublicKey::new(&ED25519, key)
-        .verify(data, sig)
-        .is_ok()
+fn verify(key: &PubKey, data: &[u8], sig: &[u8]) -> bool {
+    key.verify(data, sig).is_ok()
 }
 
 pub struct Receiver {
@@ -374,7 +377,7 @@ impl Receiver {
     pub fn contain(
         &mut self,
         policy: &Policy,
-        approvals: [(&Key, &Signed<Containment>); 2],
+        approvals: [(&PubKey, &Signed<Containment>); 2],
         now: i64,
     ) -> Result<()> {
         let [(left, a), (right, b)] = approvals;
@@ -406,7 +409,7 @@ impl Receiver {
     pub fn recover(
         &mut self,
         policy: &Policy,
-        approvals: [(&Key, &Signed<Containment>); 2],
+        approvals: [(&PubKey, &Signed<Containment>); 2],
         now: i64,
     ) -> Result<()> {
         let [(left, a), (right, b)] = approvals;
@@ -458,22 +461,21 @@ impl Receiver {
         proof: &Proof,
         actual: Invocation<'_>,
         now: i64,
-        receiver: &ring::signature::Ed25519KeyPair,
+        receiver: &MlDsa87KeyPair,
         executor: F,
     ) -> Result<Signed<Usage>>
     where
         F: FnOnce(&Invocation<'_>, Key) -> Result<(String, bool)>,
     {
-        use ring::signature::KeyPair;
-        let key = receiver.public_key().as_ref();
+        let key = receiver.public_key();
         ensure!(
-            key != policy.issuer
-                && key != policy.graph_key
-                && key != proof.task.sender
-                && !policy.approvers.iter().any(|k| k == key),
+            key != &policy.issuer
+                && key != &policy.graph_key
+                && key != &proof.task.sender
+                && !policy.approvers.contains(key),
             "receiver must sign independently"
         );
-        self.authorize(policy, proof, actual, now)?;
+        self.authorize(policy, proof, actual.clone(), now)?;
         let (request_id, succeeded) = match executor(&actual, proof.task.nonce) {
             Ok((req_id, ok)) if !req_id.is_empty() => (req_id, ok),
             _ => (
@@ -629,7 +631,7 @@ impl Receiver {
                             && policy.approvers.contains(key)
                             && verify(key, &msg, sig)
                     })
-                    .map(|(key, _)| *key)
+                    .map(|(key, _)| key.clone())
                     .collect::<BTreeSet<_>>()
                     .len()
             } else {
@@ -644,7 +646,7 @@ impl Receiver {
                             && policy.approvers.contains(key)
                             && verify(key, &approval, sig)
                     })
-                    .map(|(key, _)| *key)
+                    .map(|(key, _)| key.clone())
                     .collect::<BTreeSet<_>>()
                     .len()
             };

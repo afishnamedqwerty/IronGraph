@@ -21,7 +21,6 @@ fi
 python3 - <<'PY'
 import subprocess, sys
 import numpy, yaml
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 if sys.version_info < (3,10):
     raise SystemExit("Python 3.10 or later required")
 if not subprocess.check_output(["openssl","version"]).startswith(b"OpenSSL 3."):
@@ -29,5 +28,5 @@ if not subprocess.check_output(["openssl","version"]).startswith(b"OpenSSL 3."):
 version = subprocess.check_output(["rustc","--version"]).decode().split()[1]
 if tuple(map(int, version.split(".")[:2])) < (1,89):
     raise SystemExit("Use Rust 1.89 or later")
-print("Build and rehearsal tools found")
+print("Build and rehearsal tools found (NIST FIPS 204 ML-DSA-87 via irongraph-server)")
 PY

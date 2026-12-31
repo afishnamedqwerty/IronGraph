@@ -2,8 +2,7 @@
 //! still required by Gatehouse. No private keys enter the database.
 use super::*;
 use irongraph_lineage::{Credential, Mediation};
-use irongraph_wire::{hash, Authority, Key, Signed, Usage};
-use ring::signature::Ed25519KeyPair;
+use irongraph_wire::{hash, Authority, MlDsa87KeyPair, PubKey, Signed, Usage};
 
 impl Journal {
     /// The caller is a trusted issuer. Check a current, signed, finite
@@ -13,17 +12,16 @@ impl Journal {
         mut request: Authority,
         audience: &str,
         now: i64,
-        signer: &Ed25519KeyPair,
+        signer: &MlDsa87KeyPair,
     ) -> Result<Signed<Authority>> {
         if !self.trust.receivers.is_empty() {
-            use ring::signature::KeyPair;
             let pin = self
                 .trust
                 .receivers
                 .get(audience)
                 .context("unknown receiver")?;
             ensure!(
-                signer.public_key().as_ref() == pin.graph
+                signer.public_key() == &pin.graph
                     && request.sender != pin.graph
                     && request.sender != pin.resource,
                 "invalid signer separation"
@@ -205,7 +203,7 @@ impl Journal {
                         "AUTHENTICATES_AS" =>
                             ids.contains(&&c.to)
                                 && (c.context.as_ref() != Some(&request.context)
-                                    || c.binding != hex::encode(request.sender)),
+                                    || c.binding != hex::encode(request.sender.thumbprint_sha256())),
                         _ => false,
                     },
                     "independent or unbound authority"
@@ -266,7 +264,7 @@ impl Journal {
     }
 
     /// Only the resource's configured key may confirm the actual downstream effect.
-    pub fn usage(&mut self, msg: &Signed<Usage>, receiver: &Key, now: i64) -> Result<()> {
+    pub fn usage(&mut self, msg: &Signed<Usage>, receiver: &PubKey, now: i64) -> Result<()> {
         msg.verify(&self.trust.tenant, "irongraph", now, 300, receiver)?;
         let b = &msg.body;
         let tx = self

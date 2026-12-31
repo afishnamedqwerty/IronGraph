@@ -1,14 +1,13 @@
 use gatehouse::*;
-use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest, Sha256};
 
-fn public(k: &Ed25519KeyPair) -> Key {
-    k.public_key().as_ref().try_into().unwrap()
+fn public(k: &MlDsa87KeyPair) -> PubKey {
+    k.public_key().clone()
 }
 #[test]
 fn approval_exactness_replay_and_class_suspension() {
     let [issuer, sender, a, b, graph, resource] =
-        [1, 2, 3, 4, 5, 6].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+        [1, 2, 3, 4, 5, 6].map(|x| MlDsa87KeyPair::from_seed(&[x; 32]));
     let db = std::env::temp_dir().join(format!(
         "gatehouse-{}-{}.sqlite",
         std::process::id(),
@@ -88,7 +87,7 @@ fn approval_exactness_replay_and_class_suspension() {
             issued: 10,
             expires: 60,
         };
-        let sign = |k: &Ed25519KeyPair, p| k.sign(&task.message(p).unwrap()).as_ref().to_vec();
+        let sign = |k: &MlDsa87KeyPair, p| k.sign(&task.message(p).unwrap()).unwrap();
         Proof {
             authority,
             issuer: sign(&issuer, "issue"),
@@ -267,26 +266,16 @@ fn approval_exactness_replay_and_class_suspension() {
     .unwrap();
     p_rec.task.authority_digest = hash(&p_rec.authority.body).unwrap();
     p_rec.task.policy_epoch = 5;
-    p_rec.issuer = issuer
-        .sign(&p_rec.task.message("issue").unwrap())
-        .as_ref()
-        .to_vec();
-    p_rec.sender = sender
-        .sign(&p_rec.task.message("invoke").unwrap())
-        .as_ref()
-        .to_vec();
+    p_rec.issuer = issuer.sign(&p_rec.task.message("issue").unwrap()).unwrap();
+    p_rec.sender = sender.sign(&p_rec.task.message("invoke").unwrap()).unwrap();
     p_rec.approvals = vec![
         (
             public(&a),
-            a.sign(&p_rec.task.message("approve").unwrap())
-                .as_ref()
-                .to_vec(),
+            a.sign(&p_rec.task.message("approve").unwrap()).unwrap(),
         ),
         (
             public(&b),
-            b.sign(&p_rec.task.message("approve").unwrap())
-                .as_ref()
-                .to_vec(),
+            b.sign(&p_rec.task.message("approve").unwrap()).unwrap(),
         ),
     ];
     let err_receipt = receiver
@@ -316,7 +305,7 @@ fn approval_exactness_replay_and_class_suspension() {
 #[test]
 fn defect_11_100_concurrent_tasks_across_20_revisions_and_revocation_pinning() {
     let [issuer, sender, a, b, graph] =
-        [11, 12, 13, 14, 15].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+        [11, 12, 13, 14, 15].map(|x| MlDsa87KeyPair::from_seed(&[x; 32]));
     let db = std::env::temp_dir().join(format!(
         "gatehouse-v2-win-{}-{}.sqlite",
         std::process::id(),
@@ -399,7 +388,7 @@ fn defect_11_100_concurrent_tasks_across_20_revisions_and_revocation_pinning() {
             issued,
             expires: issued + 120,
         };
-        let sign = |k: &Ed25519KeyPair, p| k.sign(&task.message(p).unwrap()).as_ref().to_vec();
+        let sign = |k: &MlDsa87KeyPair, p| k.sign(&task.message(p).unwrap()).unwrap();
         Proof {
             authority,
             issuer: sign(&issuer, "issue"),
@@ -429,7 +418,7 @@ fn defect_11_100_concurrent_tasks_across_20_revisions_and_revocation_pinning() {
             manifest: [9; 32],
         };
         receiver
-            .authorize(&policy, p, inv, 110)
+            .authorize(&policy, p, inv.clone(), 110)
             .expect("concurrent task within revision window must succeed");
         // Immediate replay of the exact same nonce MUST fail!
         assert!(receiver.authorize(&policy, p, inv, 110).is_err());
@@ -452,12 +441,14 @@ fn defect_11_100_concurrent_tasks_across_20_revisions_and_revocation_pinning() {
     let latest = make_proof(501, 200, 300);
     let latest_inv = Invocation {
         graph_revision: 200,
-        ..old_inv
+        ..old_inv.clone()
     };
     receiver
         .authorize(&policy, &latest, latest_inv, 310)
         .unwrap();
-    assert!(receiver.authorize(&policy, &too_old, old_inv, 310).is_err());
+    assert!(receiver
+        .authorize(&policy, &too_old, old_inv.clone(), 310)
+        .is_err());
 
     // Subject revocation pinned at revision 195 rejects a task at revision 194 even inside window!
     receiver
@@ -470,7 +461,7 @@ fn defect_11_100_concurrent_tasks_across_20_revisions_and_revocation_pinning() {
             &pre_rev,
             Invocation {
                 graph_revision: 194,
-                ..old_inv
+                ..old_inv.clone()
             },
             310,
         )
@@ -499,7 +490,7 @@ fn gatehouse_v2_approval_grant_distributed_ledger_ssf_fanout_and_protocol_gatewa
     use std::collections::{BTreeMap, BTreeSet};
 
     let [issuer, sender, a, b, graph] =
-        [21, 22, 23, 24, 25].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+        [21, 22, 23, 24, 25].map(|x| MlDsa87KeyPair::from_seed(&[x; 32]));
 
     // Fix 2: Distributed linearizable nonce ledger rejects replay & prunes expired
     let mut ledger = LinearizableMemoryNonceLedger::default();
@@ -556,8 +547,8 @@ fn gatehouse_v2_approval_grant_distributed_ledger_ssf_fanout_and_protocol_gatewa
     };
     let gmsg = grant.message().unwrap();
     grant.signatures = vec![
-        (public(&a), a.sign(&gmsg).as_ref().to_vec()),
-        (public(&b), b.sign(&gmsg).as_ref().to_vec()),
+        (public(&a), a.sign(&gmsg).unwrap()),
+        (public(&b), b.sign(&gmsg).unwrap()),
     ];
 
     // 10 minutes later (t=700), mint a 60s Task against the 15-min ApprovalGrant!
@@ -606,14 +597,8 @@ fn gatehouse_v2_approval_grant_distributed_ledger_ssf_fanout_and_protocol_gatewa
     };
     let proof = Proof {
         authority,
-        issuer: issuer
-            .sign(&task.message("issue").unwrap())
-            .as_ref()
-            .to_vec(),
-        sender: sender
-            .sign(&task.message("invoke").unwrap())
-            .as_ref()
-            .to_vec(),
+        issuer: issuer.sign(&task.message("issue").unwrap()).unwrap(),
+        sender: sender.sign(&task.message("invoke").unwrap()).unwrap(),
         approvals: vec![],
         approval_grant: Some(grant),
         task,
@@ -801,8 +786,7 @@ fn gatehouse_v2_approval_grant_distributed_ledger_ssf_fanout_and_protocol_gatewa
 fn comments_gatehouse_v2_camel_taint_declassifiers_pinned_coaz_effect_parser_and_act_chain() {
     use std::collections::{BTreeMap, BTreeSet};
 
-    let [issuer, orchestrator] =
-        [31, 32].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+    let [issuer, orchestrator] = [31, 32].map(|x| MlDsa87KeyPair::from_seed(&[x; 32]));
     let replica = GatewayReplica::new("gw-m3");
 
     // 1. Monotonic 4-way scope attenuation & RFC 8693 `act` depth limit (stops "telephone game")
@@ -1169,7 +1153,7 @@ fn gatehouse_v2_path_b_id_jag_rfc7523_path_d_m1_broker_and_depth_simplex_ratchet
     use std::collections::BTreeSet;
 
     let [idp_key, resource_as_key, broker_hsm_key, issuer_key, graph_key, sender_key] =
-        [41, 42, 43, 44, 45, 46].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+        [41, 42, 43, 44, 45, 46].map(|x| MlDsa87KeyPair::from_seed(&[x; 32]));
 
     struct FixedOracle(bool);
     impl GraphDeltaOracle for FixedOracle {
@@ -1330,19 +1314,21 @@ fn gatehouse_v2_path_b_id_jag_rfc7523_path_d_m1_broker_and_depth_simplex_ratchet
 
 #[test]
 fn layer1_spire_container_svid_and_device_tpm_dpop_encapsulation_verification() {
+    use ring::signature::KeyPair;
     let [svid_key, tpm_key, stolen_host_key] =
-        [51, 52, 53].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+        [51, 52, 53].map(|x| MlDsa87KeyPair::from_seed(&[x; 32]));
     let mut ledger = LinearizableMemoryNonceLedger::default();
     let token_bytes = b"txn-token-canonical-bytes-001";
     let now = 3000;
 
     // 1. Track A: Kubernetes SPIRE SVID container passes -> C2 / M3
+    let svid_thumb = svid_key.public_key().thumbprint_sha256();
     let svid = SpireSvidAttestation {
         spiffe_id: "spiffe://enterprise.internal/ns/agents-prod/sa/secops-triage-agent".into(),
         trust_domain: "enterprise.internal".into(),
         namespace: "agents-prod".into(),
         service_account: "secops-triage-agent".into(),
-        svid_sender_key: public(&svid_key),
+        svid_sender_key: svid_thumb,
         x509_svid_ttl_s: 900,
         jwt_svid_ttl_s: 300,
         issued_at: now - 60,
@@ -1364,7 +1350,7 @@ fn layer1_spire_container_svid_and_device_tpm_dpop_encapsulation_verification() 
     .unwrap();
     assert_eq!(ok_svid.derived_credential_class, "C2");
     assert_eq!(ok_svid.derived_mediation_class, "M3");
-    assert_eq!(ok_svid.authenticated_sender, public(&svid_key));
+    assert_eq!(ok_svid.authenticated_sender, svid_thumb);
 
     // Rejects container with IMDS unblocked or ambient secret env detected or >900s SVID TTL
     let mut bad_imds = svid.clone();
@@ -1395,7 +1381,8 @@ fn layer1_spire_container_svid_and_device_tpm_dpop_encapsulation_verification() 
     )
     .is_err());
 
-    // 2. Track B: On-Device OS Instance (MDM + TPM 2.0 + RFC 9449 DPoP) -> C3 / M3
+    // 2. Track B: On-Device OS Instance (MDM + TPM 2.0 + RFC 9449 ML-DSA-87 DPoP) -> C3 / M3
+    let tpm_thumb = tpm_key.public_key().thumbprint_sha256();
     let dpop = SignedDpopProof::sign(
         "POST",
         "https://mcp-pep.enterprise.internal:8443/mcp/v1/tools/query",
@@ -1405,10 +1392,12 @@ fn layer1_spire_container_svid_and_device_tpm_dpop_encapsulation_verification() 
         &tpm_key,
     )
     .unwrap();
+    assert_eq!(dpop.alg, "ML-DSA-87");
     let dev = DeviceTpmAttestation {
         device_uri: "urn:irongraph:device:550e8400-e29b-41d4-a716-446655440000".into(),
         hardware_backend: "TPM2.0".into(),
-        hardware_sender_key: public(&tpm_key),
+        hardware_sender_key: tpm_thumb,
+        ml_dsa_87_public_key: Some(public(&tpm_key)),
         es256_public_key: None,
         hardware_key_non_exportable: true,
         mdm_compliant: true,
@@ -1430,7 +1419,8 @@ fn layer1_spire_container_svid_and_device_tpm_dpop_encapsulation_verification() 
     .unwrap();
     assert_eq!(ok_dev.derived_credential_class, "C3");
     assert_eq!(ok_dev.derived_mediation_class, "M3");
-    assert_eq!(ok_dev.authenticated_sender, public(&tpm_key));
+    assert_eq!(ok_dev.authenticated_sender, tpm_thumb);
+    assert_eq!(ok_dev.transport_mode, "DEVICE_MTLS_DPOP:TPM2.0:ML-DSA-87");
 
     // Replaying the exact same DPoP jti is rejected by the linearizable nonce ledger!
     assert!(verify_layer1_encapsulation(
@@ -1519,6 +1509,7 @@ fn layer1_spire_container_svid_and_device_tpm_dpop_encapsulation_verification() 
         device_uri: "urn:irongraph:device:aa001122-3344-5566-7788-99aabbccdd00".into(),
         hardware_backend: "APPLE_SECURE_ENCLAVE".into(),
         hardware_sender_key: p256_jkt,
+        ml_dsa_87_public_key: None,
         es256_public_key: Some(p256_pub),
         hardware_key_non_exportable: true,
         mdm_compliant: true,

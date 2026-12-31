@@ -10,7 +10,7 @@
 //!   and a signed reversible/non-Tier-0 action catalogue for unattended steps.
 use anyhow::{ensure, Result};
 use irongraph_lineage::{digest, Credential, Mediation};
-use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use irongraph_wire::{MlDsa87KeyPair, PubKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -125,7 +125,7 @@ impl CaepEvent {
         credential_id: &str,
         issued_at: i64,
         reason: &str,
-        keypair: &Ed25519KeyPair,
+        keypair: &MlDsa87KeyPair,
     ) -> Result<Self> {
         ensure!(
             matches!(event_type, "session-revoked" | "credential-change"),
@@ -140,7 +140,7 @@ impl CaepEvent {
             issued_at,
             reason,
         ))?;
-        let sig = keypair.sign(&msg);
+        let sig = keypair.sign(&msg)?;
         Ok(Self {
             standard: "OpenID-CAEP-1.0".to_string(),
             event_type: event_type.to_string(),
@@ -149,13 +149,13 @@ impl CaepEvent {
             credential_id: credential_id.to_string(),
             issued_at,
             reason: reason.to_string(),
-            signature_hex: hex::encode(sig.as_ref()),
+            signature_hex: hex::encode(&sig),
             receiver_acked: false,
             acked_at: None,
         })
     }
 
-    pub fn verify(&self, public_key: &[u8; 32]) -> Result<()> {
+    pub fn verify(&self, public_key: &PubKey) -> Result<()> {
         ensure!(self.standard == "OpenID-CAEP-1.0", "invalid CAEP standard");
         let msg = serde_json::to_vec(&(
             "openid.caep.v1.0",
@@ -167,7 +167,7 @@ impl CaepEvent {
             &self.reason,
         ))?;
         let sig = hex::decode(&self.signature_hex)?;
-        UnparsedPublicKey::new(&ED25519, public_key)
+        public_key
             .verify(&msg, &sig)
             .map_err(|_| anyhow::anyhow!("invalid CAEP 1.0 event signature"))
     }
@@ -195,7 +195,7 @@ pub struct CatalogueAction {
 pub struct SignedActionCatalogue {
     pub version: String,
     pub actions: BTreeMap<String, CatalogueAction>,
-    pub authority_public_key: [u8; 32],
+    pub authority_public_key: PubKey,
     pub signature_hex: String,
 }
 
@@ -203,15 +203,11 @@ impl SignedActionCatalogue {
     pub fn sign(
         version: &str,
         actions: BTreeMap<String, CatalogueAction>,
-        keypair: &Ed25519KeyPair,
+        keypair: &MlDsa87KeyPair,
     ) -> Result<Self> {
-        let authority_public_key: [u8; 32] = keypair
-            .public_key()
-            .as_ref()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("invalid Ed25519 public key"))?;
+        let authority_public_key = keypair.public_key().clone();
         let payload = serde_json::to_vec(&("irongraph.catalogue.v4", version, &actions))?;
-        let signature_hex = hex::encode(keypair.sign(&payload).as_ref());
+        let signature_hex = hex::encode(keypair.sign(&payload)?);
         Ok(Self {
             version: version.to_string(),
             actions,
@@ -220,7 +216,7 @@ impl SignedActionCatalogue {
         })
     }
 
-    pub fn verify(&self, pinned_authority: &[u8; 32]) -> Result<()> {
+    pub fn verify(&self, pinned_authority: &PubKey) -> Result<()> {
         ensure!(
             &self.authority_public_key == pinned_authority,
             "catalogue signer does not match pinned authority"
@@ -228,14 +224,14 @@ impl SignedActionCatalogue {
         let payload =
             serde_json::to_vec(&("irongraph.catalogue.v4", &self.version, &self.actions))?;
         let sig = hex::decode(&self.signature_hex)?;
-        UnparsedPublicKey::new(&ED25519, pinned_authority)
+        pinned_authority
             .verify(&payload, &sig)
             .map_err(|_| anyhow::anyhow!("invalid action catalogue signature"))
     }
 
     pub fn allows_unattended(
         &self,
-        pinned_authority: &[u8; 32],
+        pinned_authority: &PubKey,
         action_id: &str,
         unused_days: u32,
         target_is_tier0: bool,
@@ -479,7 +475,7 @@ impl CredentialMigration {
     pub fn approve_unattended_via_catalogue(
         &mut self,
         catalogue: &SignedActionCatalogue,
-        pinned_authority: &[u8; 32],
+        pinned_authority: &PubKey,
         action_id: &str,
         unused_days: u32,
         now: i64,
@@ -540,7 +536,7 @@ impl CredentialMigration {
     ///    credential ID (preserving the Zero-Knowledge contract without replaying customer secrets!).
     /// 3. Zero consumer error-rate regression over 24h.
     /// 4. Signed CAEP 1.0 event acknowledged OR explicit non-CAEP provider revocation API + TTL drain.
-    pub fn verify_cut(&mut self, gate: &VerifyGate, caep_pub_key: Option<&[u8; 32]>) -> Result<()> {
+    pub fn verify_cut(&mut self, gate: &VerifyGate, caep_pub_key: Option<&PubKey>) -> Result<()> {
         ensure!(self.state == MigrationState::Cut, "expected Cut state");
         ensure!(
             gate.provider_readback_disabled,

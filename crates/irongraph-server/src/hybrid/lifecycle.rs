@@ -1,7 +1,7 @@
 //! Human-controlled, single-edge change review. A reservation records an
 //! approved plan, never credentials or permission to call a remote provider.
 use super::*;
-use irongraph_wire::{hash, Delta, Key, Outcome, Receipt, Signed};
+use irongraph_wire::{hash, Delta, Key, Outcome, PubKey, Receipt, Signed};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,7 +36,7 @@ impl Plan {
 #[serde(deny_unknown_fields)]
 pub struct Approval {
     pub plan: Plan,
-    pub signatures: [(Key, Signed<Delta>); 2],
+    pub signatures: [(PubKey, Signed<Delta>); 2],
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

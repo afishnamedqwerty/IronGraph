@@ -1,6 +1,6 @@
 //! Evidence assessment only. Cohort qualification cannot switch a runtime mode.
 use super::*;
-use irongraph_wire::{Key, Message, Signed};
+use irongraph_wire::{Message, PubKey, Signed};
 use serde::Deserialize;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -31,7 +31,7 @@ pub struct Trial {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Evaluation {
-    pub adjudications: [(Key, Signed<Cohort>); 2],
+    pub adjudications: [(PubKey, Signed<Cohort>); 2],
 }
 
 // Invert the binomial CDF for a one-sided 95% upper confidence bound.

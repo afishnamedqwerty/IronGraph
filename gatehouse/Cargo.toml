@@ -10,6 +10,7 @@ license = "Apache-2.0"
 [dependencies]
 irongraph-wire = { path = "../crates/irongraph-wire" }
 anyhow = "1"
+fips204 = "0.4"
 ring = "0.17"
 rusqlite = {version = "0.32", features = ["bundled"]}
 serde = {version = "1", features = ["derive"]}

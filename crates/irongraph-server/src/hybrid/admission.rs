@@ -273,23 +273,22 @@ impl OmsModelSupplyChainBundle {
         ))?)
     }
 
-    pub fn sign(mut self, publisher_key: &ring::signature::Ed25519KeyPair) -> Result<Self> {
+    pub fn sign(mut self, publisher_key: &irongraph_wire::MlDsa87KeyPair) -> Result<Self> {
         let msg = self.canonical_manifest_bytes()?;
-        self.signature_hex = hex::encode(publisher_key.sign(&msg).as_ref());
+        self.signature_hex = hex::encode(publisher_key.sign(&msg)?);
         Ok(self)
     }
 }
 
 /// Enforce all 4 mandatory SAIF 2.0 / OMS v1.0 supply-chain gates:
-/// 1. Detached OMS v1.0 cryptographic signature over file manifest & LoRA digest
+/// 1. Detached OMS v1.0 ML-DSA-87 cryptographic signature over file manifest & LoRA digest
 /// 2. Zero-Pickle Execution Ban (rejects `.bin`, `.pt`, `.pth`, `.pkl`; requires `.safetensors`)
 /// 3. Immutable OCI `@sha256:<64 hex>` image digest pinning
 /// 4. External Tinker output quarantine (`tinker_quarantine_passed && modelscan_clean`)
 pub fn verify_oms_model_supply_chain(
     bundle: &OmsModelSupplyChainBundle,
-    publisher_pub_key: &[u8; 32],
+    publisher_pub_key: &irongraph_wire::PubKey,
 ) -> Result<()> {
-    use ring::signature::{UnparsedPublicKey, ED25519};
     ensure!(
         bundle.oms_spec_version == "1.0"
             && !bundle.model_id.trim().is_empty()
@@ -297,10 +296,10 @@ pub fn verify_oms_model_supply_chain(
             && !bundle.file_digests.is_empty(),
         "OMS_VIOLATION: invalid OMS v1.0 metadata or empty file manifest"
     );
-    // 1. Detached OMS signature
+    // 1. Detached OMS ML-DSA-87 signature
     let msg = bundle.canonical_manifest_bytes()?;
     let sig = hex::decode(&bundle.signature_hex).context("invalid OMS signature hex")?;
-    UnparsedPublicKey::new(&ED25519, publisher_pub_key)
+    publisher_pub_key
         .verify(&msg, &sig)
         .map_err(|_| anyhow::anyhow!("OMS_VIOLATION: detached OMS v1.0 signature mismatch"))?;
     // 2. Zero-Pickle Execution Ban (`safetensors`-only weights)

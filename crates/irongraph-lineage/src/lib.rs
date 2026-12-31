@@ -14,7 +14,7 @@ pub use dark::{
     OperatorOverride, UnmonitoredSandboxFinding,
 };
 use irongraph_esr::{Registry, Role};
-use ring::signature::{UnparsedPublicKey, ED25519};
+use irongraph_wire::{MlDsa87PublicKey, PubKey, ML_DSA_87_PK_LEN};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +32,7 @@ fn id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
 }
 
-/// One trust file per tenant. Keys are Ed25519 public keys in hex, never supplied by events.
+/// One trust file per tenant. Keys are ML-DSA-87 (FIPS 204) public keys in hex, never supplied by events.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trust {
@@ -50,15 +50,15 @@ pub struct Trust {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiverKeys {
-    pub graph: [u8; 32],
-    pub resource: [u8; 32],
+    pub graph: PubKey,
+    pub resource: PubKey,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewKeys {
-    pub approvers: BTreeSet<[u8; 32]>,
-    pub provider: [u8; 32],
-    pub workload: [u8; 32],
+    pub approvers: BTreeSet<PubKey>,
+    pub provider: PubKey,
+    pub workload: PubKey,
     pub per_partition: u32,
     pub global: u32,
 }
@@ -426,9 +426,8 @@ impl Trust {
                 "invalid review authorities"
             );
             for p in self.producers.values() {
-                let key: [u8; 32] = hex::decode(&p.public_key)?
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("invalid public key"))?;
+                let key = MlDsa87PublicKey::from_hex(&p.public_key)
+                    .map_err(|_| anyhow::anyhow!("invalid ML-DSA-87 public key"))?;
                 ensure!(
                     key != keys.provider && key != keys.workload && !keys.approvers.contains(&key),
                     "collector cannot approve or confirm an effect"
@@ -438,19 +437,19 @@ impl Trust {
         let mut resources = BTreeSet::new();
         for (audience, receiver) in &self.receivers {
             ensure!(
-                id(audience) && resources.insert(receiver.resource),
+                id(audience) && resources.insert(receiver.resource.clone()),
                 "invalid or duplicate resource identity"
             );
-            for key in [receiver.graph, receiver.resource] {
+            for key in [&receiver.graph, &receiver.resource] {
                 ensure!(
-                    key != [0; 32]
+                    !key.is_zero()
                         && self
                             .producers
                             .values()
-                            .all(|p| !p.public_key.eq_ignore_ascii_case(&hex::encode(key)))
-                        && self.review.as_ref().is_none_or(|r| key != r.provider
-                            && key != r.workload
-                            && !r.approvers.contains(&key)),
+                            .all(|p| !p.public_key.eq_ignore_ascii_case(&key.to_hex()))
+                        && self.review.as_ref().is_none_or(|r| key != &r.provider
+                            && key != &r.workload
+                            && !r.approvers.contains(key)),
                     "receiver key conflicts with an evidence role"
                 );
             }
@@ -484,7 +483,8 @@ impl Trust {
                     && id(&p.scope)
                     && p.max_age_s > 0
                     && p.canary_sla_s > 0
-                    && hex::decode(&p.public_key)?.len() == 32,
+                    && hex::decode(&p.public_key)?.len() == ML_DSA_87_PK_LEN
+                    && MlDsa87PublicKey::from_hex(&p.public_key).is_ok(),
                 "invalid producer"
             );
             ensure!(
@@ -515,7 +515,9 @@ impl Trust {
             "scope mismatch"
         );
         let payload = p.signing_bytes()?;
-        UnparsedPublicKey::new(&ED25519, hex::decode(&producer.public_key)?)
+        let pub_key = MlDsa87PublicKey::from_hex(&producer.public_key)
+            .map_err(|_| anyhow::anyhow!("invalid producer ML-DSA-87 public key"))?;
+        pub_key
             .verify(&payload, &hex::decode(&envelope.signature)?)
             .map_err(|_| anyhow::anyhow!("unverified page"))?;
         self.validate_page(p, now)

@@ -10,7 +10,7 @@
 //!    NEVER leaked into agent-visible error messages (preventing adversarial selection pressure).
 use anyhow::{ensure, Result};
 use irongraph_cedar::hybrid::{FrontierDecision, FrontierEnsembleContext, FrontierEnsemblePdp};
-use ring::signature::{Ed25519KeyPair, UnparsedPublicKey, ED25519};
+use irongraph_wire::{MlDsa87KeyPair, PubKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,7 +49,7 @@ pub struct SignedCognitiveTelemetry {
 }
 
 impl SignedCognitiveTelemetry {
-    pub fn sign(payload: CognitiveTelemetryPayload, enclave_key: &Ed25519KeyPair) -> Result<Self> {
+    pub fn sign(payload: CognitiveTelemetryPayload, enclave_key: &MlDsa87KeyPair) -> Result<Self> {
         ensure!(
             payload.depth_simplex_anomaly_bp <= 10000
                 && payload.expected_cot_complexity_bp <= 10000
@@ -57,17 +57,17 @@ impl SignedCognitiveTelemetry {
             "invalid cognitive telemetry bounds"
         );
         let bytes = serde_json::to_vec(&("irongraph.cognitive.v1", &payload))?;
-        let signature_hex = hex::encode(enclave_key.sign(&bytes).as_ref());
+        let signature_hex = hex::encode(enclave_key.sign(&bytes)?);
         Ok(Self {
             payload,
             signature_hex,
         })
     }
 
-    pub fn verify(&self, enclave_pub_key: &[u8; 32]) -> Result<()> {
+    pub fn verify(&self, enclave_pub_key: &PubKey) -> Result<()> {
         let bytes = serde_json::to_vec(&("irongraph.cognitive.v1", &self.payload))?;
         let sig = hex::decode(&self.signature_hex)?;
-        UnparsedPublicKey::new(&ED25519, enclave_pub_key)
+        enclave_pub_key
             .verify(&bytes, &sig)
             .map_err(|_| anyhow::anyhow!("invalid inference enclave cognitive telemetry signature"))
     }
@@ -120,7 +120,7 @@ pub fn evaluate_frontier_ensemble_action(
     deterministic_guard_passed: bool,
     human_approval_grant_verified: bool,
     telemetry: &SignedCognitiveTelemetry,
-    enclave_pub_key: &[u8; 32],
+    enclave_pub_key: &PubKey,
 ) -> Result<FusedFrontierVerdict> {
     let lineage = LineageEncapsulationProof {
         fido2_quorum_count: if human_approval_grant_verified { 2 } else { 0 },
@@ -153,7 +153,7 @@ pub fn evaluate_frontier_ensemble_with_lineage(
     human_approval_grant_verified: bool,
     lineage: &LineageEncapsulationProof,
     telemetry: &SignedCognitiveTelemetry,
-    enclave_pub_key: &[u8; 32],
+    enclave_pub_key: &PubKey,
 ) -> Result<FusedFrontierVerdict> {
     telemetry.verify(enclave_pub_key)?;
     let p = &telemetry.payload;

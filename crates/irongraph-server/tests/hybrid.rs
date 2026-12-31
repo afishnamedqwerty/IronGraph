@@ -4,7 +4,7 @@ use irongraph_esr::Registry;
 use irongraph_graph::hybrid::Projection;
 use irongraph_lineage::{fingerprint, Decision, SignedPage, Trust, View};
 use irongraph_server::hybrid::Journal;
-use ring::signature::Ed25519KeyPair;
+use irongraph_wire::MlDsa87KeyPair;
 use std::path::Path;
 
 const T: i64 = 1700000000;
@@ -21,10 +21,10 @@ fn fixture() -> (Trust, Vec<SignedPage>, Registry) {
 }
 // Synthetic fixture signing key, never trusted outside this test inventory.
 fn sign(p: &mut SignedPage) {
-    let k = Ed25519KeyPair::from_seed_unchecked(&[42; 32]).unwrap();
+    let k = MlDsa87KeyPair::from_seed(&[42; 32]);
     p.signature = hex::encode(
         k.sign(&serde_json::to_vec(&("irongraph.page.v1", &p.page)).unwrap())
-            .as_ref(),
+            .unwrap(),
     );
 }
 
@@ -434,13 +434,12 @@ fn attested_task_to_verified_receipt_and_standing_fallback_denial() -> Result<()
     use gatehouse::*;
     use irongraph_esr::Role;
     use irongraph_lineage::{digest, Coverage, ExpectedSource, Family, Mediation};
-    use ring::signature::KeyPair;
     use sha2::{Digest, Sha256};
-    fn public(k: &Ed25519KeyPair) -> Key {
-        k.public_key().as_ref().try_into().unwrap()
+    fn public(k: &MlDsa87KeyPair) -> PubKey {
+        k.public_key().clone()
     }
     let [issuer, sender, graph, resource] =
-        [1, 2, 3, 4].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+        [1, 2, 3, 4].map(|x| MlDsa87KeyPair::from_seed(&[x; 32]));
     let (mut trust, mut pages, registry) = fixture();
     let mut class = trust.nodes["R"].clone();
     class.role = Role::AgentClass;
@@ -575,7 +574,7 @@ fn attested_task_to_verified_receipt_and_standing_fallback_denial() -> Result<()
         subject: req.subject.clone(),
         class: req.class.clone(),
         instance: req.runtime.clone(),
-        sender: req.sender,
+        sender: req.sender.clone(),
         tool: req.tool.clone(),
         target: req.target.clone(),
         manifest: req.manifest,
@@ -590,12 +589,12 @@ fn attested_task_to_verified_receipt_and_standing_fallback_denial() -> Result<()
         authority: auth,
         approvals: vec![],
         approval_grant: None,
-        issuer: issuer.sign(&task.message("issue")?).as_ref().to_vec(),
-        sender: sender.sign(&task.message("invoke")?).as_ref().to_vec(),
+        issuer: issuer.sign(&task.message("issue")?)?,
+        sender: sender.sign(&task.message("invoke")?)?,
         task,
     };
     let actual = Invocation {
-        authenticated_sender: req.sender,
+        authenticated_sender: req.sender.clone(),
         tool: "Tool",
         target: "D",
         args: b"args",
@@ -606,7 +605,7 @@ fn attested_task_to_verified_receipt_and_standing_fallback_denial() -> Result<()
         operation: "read",
     };
     let mut receiver = Receiver::open(Path::new(":memory:"))?;
-    let outcome = receiver.execute(&policy, &proof, actual, T + 1, &resource, |_, _| {
+    let outcome = receiver.execute(&policy, &proof, actual.clone(), T + 1, &resource, |_, _| {
         Ok(("receipt-7".into(), true))
     })?;
     assert!(j.usage(&outcome, &public(&sender), T + 2).is_err());
@@ -636,12 +635,10 @@ fn approved_change_requires_readback_and_positive_workload_control() -> Result<(
     use irongraph_lineage::{ExpectedSource, Family, ReviewKeys};
     use irongraph_server::hybrid::lifecycle::*;
     use irongraph_wire::*;
-    use ring::signature::KeyPair;
-    fn key(k: &Ed25519KeyPair) -> Key {
-        k.public_key().as_ref().try_into().unwrap()
+    fn key(k: &MlDsa87KeyPair) -> PubKey {
+        k.public_key().clone()
     }
-    let [a, b, provider, workload] =
-        [1, 2, 3, 4].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
+    let [a, b, provider, workload] = [1, 2, 3, 4].map(|x| MlDsa87KeyPair::from_seed(&[x; 32]));
     let (mut trust, pages, r) = fixture();
     let mut source = ExpectedSource {
         scope: "test".into(),
@@ -749,13 +746,13 @@ async fn authenticated_service_and_delivery_reject_cross_tenant_and_stale_ack() 
         hybrid::service::*,
     };
     use irongraph_wire::*;
-    use ring::signature::KeyPair;
     use sha2::{Digest, Sha256};
     use tower::ServiceExt;
     let (trust, pages, r) = fixture();
     let mut j = Journal::open(Path::new(":memory:"), trust, r)?;
-    let receiver = Ed25519KeyPair::from_seed_unchecked(&[5; 32]).unwrap();
-    let pk = receiver.public_key().as_ref().try_into().unwrap();
+    let receiver = MlDsa87KeyPair::from_seed(&[5; 32]);
+    let wrong_key = MlDsa87KeyPair::from_seed(&[6; 32]).public_key().clone();
+    let pk = receiver.public_key().clone();
     j.import(pages[0].clone(), T)?;
     let case = j
         .outbox()?
@@ -776,7 +773,7 @@ async fn authenticated_service_and_delivery_reject_cross_tenant_and_stale_ack() 
         },
         &receiver,
     )?;
-    assert!(j.confirm_delivery(&signed, &[0; 32], T).is_err());
+    assert!(j.confirm_delivery(&signed, &wrong_key, T).is_err());
     j.confirm_delivery(&signed, &pk, T)?;
     j.confirm_delivery(&signed, &pk, T)?;
     assert!(j.confirm_delivery(&signed, &pk, T + 51).is_err());
@@ -843,14 +840,11 @@ fn conflicting_support_is_uncertain_until_independently_withdrawn() {
     assert!(view.verified().any(|f| f.change.kind == "AUTHENTICATES_AS"));
 }
 
-fn reviewed_fixture() -> (Trust, Vec<SignedPage>, Registry, [Ed25519KeyPair; 4]) {
+fn reviewed_fixture() -> (Trust, Vec<SignedPage>, Registry, [MlDsa87KeyPair; 4]) {
     use irongraph_lineage::{Coverage, Credential, ExpectedSource, Family, ReviewKeys};
-    use ring::signature::KeyPair;
     let (mut trust, mut pages, r) = fixture();
-    let keys = [1, 2, 3, 4].map(|x| Ed25519KeyPair::from_seed_unchecked(&[x; 32]).unwrap());
-    let [a, b, provider, workload] = keys
-        .each_ref()
-        .map(|x| x.public_key().as_ref().try_into().unwrap());
+    let keys = [1, 2, 3, 4].map(|x| MlDsa87KeyPair::from_seed(&[x; 32]));
+    let [a, b, provider, workload] = keys.each_ref().map(|x| x.public_key().clone());
     trust.review = Some(ReviewKeys {
         approvers: [a, b].into(),
         provider,
@@ -946,7 +940,6 @@ fn preflight_is_read_only_and_blocks_static_regression() -> Result<()> {
 fn independent_cohort_adjudication_is_not_a_rollout_switch() -> Result<()> {
     use irongraph_server::hybrid::release::*;
     use irongraph_wire::Signed;
-    use ring::signature::KeyPair;
     let (t, pages, r, [a, b, _, _]) = reviewed_fixture();
     let mut c = Cohort {
         action: "block".into(),
@@ -972,7 +965,7 @@ fn independent_cohort_adjudication_is_not_a_rollout_switch() -> Result<()> {
     let sign = |body: &Cohort| Evaluation {
         adjudications: [&a, &b].map(|k| {
             (
-                k.public_key().as_ref().try_into().unwrap(),
+                k.public_key().clone(),
                 Signed::sign("synthetic", "irongraph", T, T + 60, body.clone(), k).unwrap(),
             )
         }),
@@ -1122,13 +1115,12 @@ fn multi_producer_scoped_coverage_and_future_canary_isolation() -> Result<()> {
     use irongraph_lineage::{
         Change, Coverage, Credential, ExpectedSource, Family, Node, Page, Producer,
     };
-    use ring::signature::KeyPair;
     let (_, _, registry) = fixture();
-    let ka = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).unwrap();
-    let kb = Ed25519KeyPair::from_seed_unchecked(&[12; 32]).unwrap();
-    let pub_hex = |k: &Ed25519KeyPair| hex::encode(k.public_key().as_ref());
-    let sign_with = |p: Page, k: &Ed25519KeyPair| SignedPage {
-        signature: hex::encode(k.sign(&p.signing_bytes().unwrap()).as_ref()),
+    let ka = MlDsa87KeyPair::from_seed(&[11; 32]);
+    let kb = MlDsa87KeyPair::from_seed(&[12; 32]);
+    let pub_hex = |k: &MlDsa87KeyPair| k.public_key().to_hex();
+    let sign_with = |p: Page, k: &MlDsa87KeyPair| SignedPage {
+        signature: hex::encode(k.sign(&p.signing_bytes().unwrap()).unwrap()),
         page: p,
     };
 
@@ -1385,11 +1377,10 @@ fn tier0_effective_dependency_separated_from_reachability_and_upgraded_d6_d8() -
     use irongraph_lineage::{
         Change, Coverage, ExpectedSource, Family, Mediation, Node, Page, Producer,
     };
-    use ring::signature::KeyPair;
     let (_, _, registry) = fixture();
-    let k = Ed25519KeyPair::from_seed_unchecked(&[15; 32]).unwrap();
+    let k = MlDsa87KeyPair::from_seed(&[15; 32]);
     let sign_k = |p: Page| SignedPage {
-        signature: hex::encode(k.sign(&p.signing_bytes().unwrap()).as_ref()),
+        signature: hex::encode(k.sign(&p.signing_bytes().unwrap()).unwrap()),
         page: p,
     };
     let mk = |role, tier0, env: Option<&str>| Node {
@@ -1452,7 +1443,7 @@ fn tier0_effective_dependency_separated_from_reachability_and_upgraded_d6_d8() -
         producers: [(
             "p1".into(),
             Producer {
-                public_key: hex::encode(k.public_key().as_ref()),
+                public_key: k.public_key().to_hex(),
                 scope: "s1".into(),
                 kinds,
                 max_age_s: 300,

@@ -12,14 +12,14 @@ use irongraph_lineage::{
     schedule_discovery_budget, ConnectorAssurance, Credential, DarkIdentityCase, ExpectedSource,
     Mediation, Node, OperatorOverride, Producer, ProducerFrontier, ReceiverKeys,
 };
-use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use irongraph_wire::{MlDsa87KeyPair, PubKey};
 use serde::{Deserialize, Serialize};
 
 /// Dual-admin-signed dynamic trust evolution appended directly to SQLite `trust_epochs`.
 /// Genesis `binding` remains pinned while day-2 node registrations, dark-identity promotions,
 /// new accounts, and collector key rotations execute live with zero offline journal replay.
 /// v5.1 Revision IV §4.4: Tiered `TRUST_EPOCH` Authorization Lanes.
-/// - `ClassA`: Governance / Policy / `Tier0ControlPlane` / Approver or Producer rotation -> STRICT dual-admin Ed25519 quorum.
+/// - `ClassA`: Governance / Policy / `Tier0ControlPlane` / Approver or Producer rotation -> STRICT dual-admin ML-DSA-87 quorum.
 /// - `ClassB`: Automated Workload / Device Enrollment (non-Tier-0 Runtime/Host nodes ONLY) -> backed by verified SPIRE/MDM hardware attestation key.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -52,28 +52,21 @@ pub struct TrustEpochUpdate {
 #[serde(deny_unknown_fields)]
 pub struct SignedTrustEpoch {
     pub update: TrustEpochUpdate,
-    /// Class A: >= 2 distinct Ed25519 keys from `trust.review.approvers`.
+    /// Class A: >= 2 distinct ML-DSA-87 keys from `trust.review.approvers`.
     /// Class B: >= 1 verified automated workload/MDM attestation key (`trust.review.workload`), strictly non-Tier-0 nodes only.
-    pub approvals: Vec<([u8; 32], Vec<u8>)>,
+    #[serde(with = "irongraph_wire::serde_pub_sig_pairs")]
+    pub approvals: Vec<(PubKey, Vec<u8>)>,
 }
 
 impl SignedTrustEpoch {
     pub fn sign_dual(
         update: TrustEpochUpdate,
-        approver_a: &Ed25519KeyPair,
-        approver_b: &Ed25519KeyPair,
+        approver_a: &MlDsa87KeyPair,
+        approver_b: &MlDsa87KeyPair,
     ) -> Result<Self> {
         let msg = serde_json::to_vec(&("irongraph.trust_epoch.v1", &update))?;
-        let key_a: [u8; 32] = approver_a
-            .public_key()
-            .as_ref()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("invalid Ed25519 key"))?;
-        let key_b: [u8; 32] = approver_b
-            .public_key()
-            .as_ref()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("invalid Ed25519 key"))?;
+        let key_a = approver_a.public_key().clone();
+        let key_b = approver_b.public_key().clone();
         ensure!(
             key_a != key_b,
             "trust epoch requires two distinct approvers"
@@ -81,8 +74,8 @@ impl SignedTrustEpoch {
         Ok(Self {
             update,
             approvals: vec![
-                (key_a, approver_a.sign(&msg).as_ref().to_vec()),
-                (key_b, approver_b.sign(&msg).as_ref().to_vec()),
+                (key_a, approver_a.sign(&msg)?),
+                (key_b, approver_b.sign(&msg)?),
             ],
         })
     }
@@ -90,18 +83,14 @@ impl SignedTrustEpoch {
     /// Sign a Class B automated SPIRE/MDM workload enrollment epoch (strictly non-Tier-0 nodes only).
     pub fn sign_class_b_automated(
         mut update: TrustEpochUpdate,
-        attestation_ca_key: &Ed25519KeyPair,
+        attestation_ca_key: &MlDsa87KeyPair,
     ) -> Result<Self> {
         update.class = TrustEpochClass::ClassB;
         let msg = serde_json::to_vec(&("irongraph.trust_epoch.v1", &update))?;
-        let key_bytes: [u8; 32] = attestation_ca_key
-            .public_key()
-            .as_ref()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("invalid Ed25519 key"))?;
+        let key_bytes = attestation_ca_key.public_key().clone();
         Ok(Self {
             update,
-            approvals: vec![(key_bytes, attestation_ca_key.sign(&msg).as_ref().to_vec())],
+            approvals: vec![(key_bytes, attestation_ca_key.sign(&msg)?)],
         })
     }
 
@@ -121,12 +110,8 @@ impl SignedTrustEpoch {
             TrustEpochClass::ClassA => {
                 let mut valid_keys = BTreeSet::new();
                 for (k, sig) in &self.approvals {
-                    if review.approvers.contains(k)
-                        && UnparsedPublicKey::new(&ED25519, k)
-                            .verify(&msg, sig)
-                            .is_ok()
-                    {
-                        valid_keys.insert(*k);
+                    if review.approvers.contains(k) && k.verify(&msg, sig).is_ok() {
+                        valid_keys.insert(k.clone());
                     }
                 }
                 ensure!(
@@ -148,12 +133,10 @@ impl SignedTrustEpoch {
                             .all(|n| !n.is_protected_sink() && matches!(n.credential, Some(Credential::C2 | Credential::C3))),
                     "Class B automated enrollment strictly limited to non-sink C2/C3 workloads/devices"
                 );
-                let attested = self.approvals.iter().any(|(k, sig)| {
-                    *k == review.workload
-                        && UnparsedPublicKey::new(&ED25519, k)
-                            .verify(&msg, sig)
-                            .is_ok()
-                });
+                let attested = self
+                    .approvals
+                    .iter()
+                    .any(|(k, sig)| *k == review.workload && k.verify(&msg, sig).is_ok());
                 ensure!(
                     attested,
                     "Class B trust epoch requires verified SPIRE/MDM hardware attestation root signature"

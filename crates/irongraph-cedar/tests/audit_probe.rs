@@ -11,7 +11,7 @@ use irongraph_lineage::{
     Change, Coverage, Decision, ExpectedSource, Family, GuardVerdict, Node, Page, Producer, Trust,
     View,
 };
-use ring::signature::{Ed25519KeyPair, KeyPair};
+use irongraph_wire::MlDsa87KeyPair;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -20,8 +20,8 @@ fn registry() -> Registry {
     Registry::compile(&contracts).unwrap()
 }
 
-fn key(seed: u8) -> Ed25519KeyPair {
-    Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
+fn key(seed: u8) -> MlDsa87KeyPair {
+    MlDsa87KeyPair::from_seed(&[seed; 32])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -99,7 +99,7 @@ fn probe_a_scoped_fault_isolation_and_clean_checkpoint_recovery() -> Result<()> 
     producers.insert(
         "prod-x".into(),
         Producer {
-            public_key: hex::encode(kx.public_key().as_ref()),
+            public_key: kx.public_key().to_hex(),
             scope: "acct-x".into(),
             kinds: ["CAN_ASSUME_ROLE".into()].into(),
             max_age_s: 300,
@@ -109,7 +109,7 @@ fn probe_a_scoped_fault_isolation_and_clean_checkpoint_recovery() -> Result<()> 
     producers.insert(
         "prod-y".into(),
         Producer {
-            public_key: hex::encode(ky.public_key().as_ref()),
+            public_key: ky.public_key().to_hex(),
             scope: "acct-y".into(),
             kinds: ["CAN_ASSUME_ROLE".into()].into(),
             max_age_s: 300,
@@ -288,7 +288,7 @@ fn probe_b_versioned_producer_scoped_withdrawal_and_reobservation() -> Result<()
             (
                 "iam-primary".into(),
                 Producer {
-                    public_key: hex::encode(ka.public_key().as_ref()),
+                    public_key: ka.public_key().to_hex(),
                     scope: "aws".into(),
                     kinds: ["CAN_ASSUME_ROLE".into()].into(),
                     max_age_s: 300,
@@ -298,7 +298,7 @@ fn probe_b_versioned_producer_scoped_withdrawal_and_reobservation() -> Result<()
             (
                 "foreign-collector".into(),
                 Producer {
-                    public_key: hex::encode(kb.public_key().as_ref()),
+                    public_key: kb.public_key().to_hex(),
                     scope: "other".into(),
                     kinds: ["CAN_ASSUME_ROLE".into()].into(),
                     max_age_s: 300,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Zero-touch enterprise cryptographic bootstrap for IronGraph v4.
+"""Zero-touch enterprise cryptographic bootstrap for IronGraph v5.1 (NIST FIPS 204 ML-DSA-87).
 
-Generates separated offline Ed25519 keys, conformance packs, a schema-verified
+Generates separated offline ML-DSA-87 keys (CNSA 2.0), conformance packs, a schema-verified
 `trust.json`, `integrations.json`, and starter collector/Gatehouse templates in
 an isolated bootstrap directory (never inside the production runtime prefix).
 """
@@ -11,9 +11,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 KEY_ROLES = (
@@ -46,31 +49,48 @@ def write_exclusive(path: Path, content: str, mode: int = 0o600) -> None:
     path.chmod(mode)
 
 
-def gen_ed25519(keys_dir: Path, name: str) -> bytes:
-    """Generate an Ed25519 private/public PEM pair via OpenSSL 3 and return raw 32-byte pubkey."""
+def find_irongraph_bin() -> str:
+    env_bin = os.environ.get("IRONGRAPH_SERVER_BIN")
+    candidates = [
+        Path(env_bin) if env_bin else None,
+        Path(__file__).resolve().parent / "irongraph-server",
+        ROOT / "target/release/irongraph-server",
+        ROOT / "target/debug/irongraph-server",
+    ]
+    for cand in candidates:
+        if cand and cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    which = shutil.which("irongraph-server")
+    if which:
+        return which
+    raise FileNotFoundError("irongraph-server binary not found; run deploy/production/build.sh first")
+
+
+def gen_mldsa87(keys_dir: Path, name: str) -> str:
+    """Generate a NIST FIPS 204 ML-DSA-87 private/public PEM pair and return 5,184-char hex pubkey."""
     priv = keys_dir / f"{name}.pem"
     pub = keys_dir / f"{name}.pub.pem"
     require(not priv.exists() and not pub.exists(), f"key already exists: {priv}")
-    subprocess.run(
-        ["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv)],
-        check=True,
-        stdout=subprocess.DEVNULL,
+    pub_hex = subprocess.check_output(
+        [
+            find_irongraph_bin(),
+            "pqc",
+            "keygen",
+            "--priv-out",
+            str(priv),
+            "--pub-out",
+            str(pub),
+            "--pub-hex",
+        ],
         stderr=subprocess.PIPE,
-    )
+    ).decode("utf-8").strip()
     priv.chmod(0o600)
-    subprocess.run(
-        ["openssl", "pkey", "-in", str(priv), "-pubout", "-out", str(pub)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
     pub.chmod(0o644)
-    der = subprocess.check_output(
-        ["openssl", "pkey", "-pubin", "-in", str(pub), "-outform", "DER"],
-        stderr=subprocess.PIPE,
+    require(
+        len(pub_hex) == 5184 and re.fullmatch(r"[0-9a-f]{5184}", pub_hex) is not None,
+        f"unexpected ML-DSA-87 public key hex length for {name}: {len(pub_hex)}",
     )
-    require(len(der) == 44, f"unexpected Ed25519 SPKI DER length for {name}: {len(der)}")
-    return der[-32:]
+    return pub_hex
 
 
 def write_conformance_pack(conf_dir: Path, tenant: str, producer: str, family: str, scope: str, now: int) -> str:
@@ -114,7 +134,7 @@ def bootstrap(args: argparse.Namespace) -> dict:
     keys_dir.mkdir(parents=True, mode=0o700)
     conf_dir.mkdir(parents=True, mode=0o700)
 
-    pubs = {name: gen_ed25519(keys_dir, name) for name in KEY_ROLES}
+    pubs = {name: gen_mldsa87(keys_dir, name) for name in KEY_ROLES}
     require(len(set(pubs.values())) == len(KEY_ROLES), "generated duplicate key material")
 
     now = int(time.time())
@@ -128,7 +148,7 @@ def bootstrap(args: argparse.Namespace) -> dict:
         "tenant": tenant,
         "producers": {
             "iam-primary": {
-                "public_key": pubs["collector-iam"].hex(),
+                "public_key": pubs["collector-iam"],
                 "scope": iam_scope,
                 "kinds": [
                     "AUTHENTICATES_AS",
@@ -142,7 +162,7 @@ def bootstrap(args: argparse.Namespace) -> dict:
                 "canary_sla_s": 300,
             },
             "idp-primary": {
-                "public_key": pubs["collector-idp"].hex(),
+                "public_key": pubs["collector-idp"],
                 "scope": idp_scope,
                 "kinds": [
                     "MEMBER_OF",
@@ -239,22 +259,22 @@ def bootstrap(args: argparse.Namespace) -> dict:
         },
         "review": {
             "approvers": [
-                list(pubs["approver-1"]),
-                list(pubs["approver-2"]),
+                pubs["approver-1"],
+                pubs["approver-2"],
             ],
-            "provider": list(pubs["provider-verifier"]),
-            "workload": list(pubs["workload-runner"]),
+            "provider": pubs["provider-verifier"],
+            "workload": pubs["workload-runner"],
             "per_partition": 5,
             "global": 20,
         },
         "receivers": {
             "status-api-prod": {
-                "graph": list(pubs["graph-attest"]),
-                "resource": list(pubs["receiver-status-api"]),
+                "graph": pubs["graph-attest"],
+                "resource": pubs["receiver-status-api"],
             },
             "m1-egress-broker": {
-                "graph": list(pubs["graph-attest"]),
-                "resource": list(pubs["m1-egress-broker"]),
+                "graph": pubs["graph-attest"],
+                "resource": pubs["m1-egress-broker"],
             },
         },
     }
@@ -287,9 +307,11 @@ def bootstrap(args: argparse.Namespace) -> dict:
 
     key_manifest = {
         "tenant": tenant,
+        "algorithm": "ML-DSA-87",
+        "standard": "NIST-FIPS-204",
         "bootstrap_dir": str(root),
         "created_at": now,
-        "public_keys_hex": {k: v.hex() for k, v in pubs.items()},
+        "public_keys_hex": dict(pubs),
         "warning": "Move private .pem files out of this directory into dedicated HSM/KMS vaults; never copy private signing keys onto the irongraph-server host.",
     }
     write_exclusive(root / "key-manifest.json", json.dumps(key_manifest, indent=2) + "\n")

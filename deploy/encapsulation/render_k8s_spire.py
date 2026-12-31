@@ -138,7 +138,7 @@ spec:
     # Cloud IMDS (169.254.169.254/32) and direct 0.0.0.0/0 egress are implicitly DENIED.
 ---
 # v5.1 Revision II §2.1: Physically Isolated Layer 2 Planner Enclave ServiceAccount
-# Holds ephemeral Ed25519 SignedProvenance key in non-dumpable memory (PR_SET_DUMPABLE=0),
+# Holds ephemeral ML-DSA-87 SignedProvenance key in non-dumpable memory (PR_SET_DUMPABLE=0),
 # never mounts /workspace, never executes untrusted tools.
 apiVersion: v1
 kind: ServiceAccount

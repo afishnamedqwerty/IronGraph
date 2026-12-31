@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -510,6 +511,24 @@ def egress_dns_witness(config):
     return feed["observed_at"], coverage, changes
 
 
+def find_irongraph_bin():
+    env_bin = os.environ.get("IRONGRAPH_SERVER_BIN")
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parent / "irongraph-server",
+        Path(env_bin) if env_bin else None,
+        here.parents[2] / "target/release/irongraph-server" if len(here.parents) > 2 else None,
+        here.parents[2] / "target/debug/irongraph-server" if len(here.parents) > 2 else None,
+    ]
+    for cand in candidates:
+        if cand and cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    which = shutil.which("irongraph-server")
+    if which:
+        return which
+    raise ValueError("irongraph-server binary not found for ML-DSA-87 signing")
+
+
 def signed_page(config, sequence):
     now, coverage, changes = {
         "aws_iam": iam,
@@ -527,9 +546,9 @@ def signed_page(config, sequence):
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp) / "signed"
         data.write_bytes(encode(["irongraph.page.v1", page]))
-        sig = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", config["signing_key"],
-                              "-in", data], capture_output=True, check=True, timeout=10).stdout
-    require(len(sig) == 64, "Ed25519 signing failed")
+        sig = subprocess.run([find_irongraph_bin(), "pqc", "sign", "--key", config["signing_key"],
+                              "--in", data], capture_output=True, check=True, timeout=10).stdout
+    require(len(sig) == 4627, "ML-DSA-87 signing failed")
     return {"page": page, "signature": sig.hex()}
 
 

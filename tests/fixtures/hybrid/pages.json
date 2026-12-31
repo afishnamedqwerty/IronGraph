@@ -1,7 +1,1915 @@
 [
-{"page":{"tenant":"synthetic","producer":"fixture","scope":"test","sequence":1,"event":"p0","observed_at":1700000000,"coverage":[{"kind":"AUTHENTICATES_AS","subject":"K1","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"AUTHORIZED_CONSUMER","subject":"K1","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CALLED_TOOL","subject":"R","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"H","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"A","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"P","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"W","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"S","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"T","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"R","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"H","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"A","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"P","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"W","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"S","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"T","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"R","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"H","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"A","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"P","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"W","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"S","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"T","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"R","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONSUMED_BY","subject":"K1","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"CI","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"Vault","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"K1","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INGESTS_UNTRUSTED_CONTENT","subject":"U","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INVOKES_MCP_TOOL","subject":"R","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"TOOL_ACTS_AS","subject":"Tool","since":1700000000,"through":1700000000,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true}],"changes":[{"kind":"CREATED_BY","from":"K1","to":"A","binding":"K1-A","predicate":"audit_actor","evidence":"ev-CREATED_BY-K1-A-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":null},{"kind":"SPONSORED_BY","from":"K1","to":"H","binding":"K1-H","predicate":"signed_attestation","evidence":"ev-SPONSORED_BY-K1-H-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":null},{"kind":"CAN_READ_STORE","from":"P","to":"CI","binding":"P-CI","predicate":"object_reveal","evidence":"ev-CAN_READ_STORE-P-CI-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":3},{"kind":"CAN_READ_STORE","from":"W","to":"Vault","binding":"W-Vault","predicate":"object_reveal","evidence":"ev-CAN_READ_STORE-W-Vault-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":3},{"kind":"CONTAINS_SECRET","from":"CI","to":"K1","binding":"CI-K1","predicate":"retrievable_copy","evidence":"ev-CONTAINS_SECRET-CI-K1-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":2},{"kind":"CONTAINS_SECRET","from":"Vault","to":"K1","binding":"Vault-K1","predicate":"retrievable_copy","evidence":"ev-CONTAINS_SECRET-Vault-K1-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":2},{"kind":"AUTHENTICATES_AS","from":"K1","to":"S","binding":"K1-S","predicate":"active_binding","evidence":"ev-AUTHENTICATES_AS-K1-S-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":1},{"kind":"CAN_ASSUME_ROLE","from":"S","to":"T","binding":"S-T","predicate":"joint_policy_allows","evidence":"ev-CAN_ASSUME_ROLE-S-T-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":8},{"kind":"CAN_ACCESS_RESOURCE","from":"S","to":"D","binding":"S-D","predicate":"effective_operation","evidence":"ev-CAN_ACCESS_RESOURCE-S-D-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":"read","public":false,"tainted":false,"cost":null},{"kind":"AUTHORIZED_CONSUMER","from":"K1","to":"W","binding":"K1-W","predicate":"approved_intent","evidence":"ev-AUTHORIZED_CONSUMER-K1-W-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":null},{"kind":"INGESTS_UNTRUSTED_CONTENT","from":"U","to":"R","binding":"U-R","predicate":"influence_verified","evidence":"ev-INGESTS_UNTRUSTED_CONTENT-U-R-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":2},{"kind":"INVOKES_MCP_TOOL","from":"R","to":"Tool","binding":"R-Tool","predicate":"effective_tool_grant","evidence":"ev-INVOKES_MCP_TOOL-R-Tool-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":"task1","action":null,"public":false,"tainted":false,"cost":3},{"kind":"TOOL_ACTS_AS","from":"Tool","to":"S","binding":"Tool-S","predicate":"downstream_binding","evidence":"ev-TOOL_ACTS_AS-Tool-S-0","decision":"Verified","valid_from":1700000000,"valid_until":null,"context":"task1","action":null,"public":false,"tainted":false,"cost":4}]},"signature":"5f6176748d1565d3039cc3eab38f6e5db1f9ca345dbd633a375f07ba6ad6e74f2f7c4878152cdafa993a6e5bc0c8555cb29c302eb5df6459f29e1674950aaf08"},
-{"page":{"tenant":"synthetic","producer":"fixture","scope":"test","sequence":2,"event":"p1","observed_at":1700000001,"coverage":[{"kind":"AUTHENTICATES_AS","subject":"K1","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"AUTHORIZED_CONSUMER","subject":"K1","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CALLED_TOOL","subject":"R","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"H","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"A","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"P","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"W","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"S","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"T","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"R","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"H","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"A","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"P","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"W","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"S","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"T","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"R","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"H","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"A","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"P","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"W","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"S","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"T","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"R","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONSUMED_BY","subject":"K1","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"CI","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"Vault","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"K1","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INGESTS_UNTRUSTED_CONTENT","subject":"U","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INVOKES_MCP_TOOL","subject":"R","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"TOOL_ACTS_AS","subject":"Tool","since":1700000000,"through":1700000001,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true}],"changes":[{"kind":"CONSUMED_BY","from":"K1","to":"W","binding":"K1-W","predicate":"successful_use","evidence":"ev-CONSUMED_BY-K1-W-1","decision":"Verified","valid_from":1700000001,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":null}]},"signature":"ac9ad50eb001276673d9a622c6a8f5c8fbc6545f94881e9730db1f85fc0f6dc8d12d3be18c8fc56a6fd9cb4561466b4e4f0df96ca13f155af32dbe4ece85dc08"},
-{"page":{"tenant":"synthetic","producer":"fixture","scope":"test","sequence":3,"event":"p2","observed_at":1700000002,"coverage":[{"kind":"AUTHENTICATES_AS","subject":"K1","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"AUTHORIZED_CONSUMER","subject":"K1","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CALLED_TOOL","subject":"R","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"H","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"A","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"P","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"W","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"S","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"T","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"R","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"H","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"A","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"P","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"W","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"S","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"T","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"R","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"H","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"A","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"P","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"W","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"S","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"T","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"R","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONSUMED_BY","subject":"K1","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"CI","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"Vault","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"K1","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INGESTS_UNTRUSTED_CONTENT","subject":"U","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INVOKES_MCP_TOOL","subject":"R","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"TOOL_ACTS_AS","subject":"Tool","since":1700000000,"through":1700000002,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true}],"changes":[{"kind":"CONSUMED_BY","from":"K1","to":"R","binding":"K1-R","predicate":"successful_use","evidence":"ev-CONSUMED_BY-K1-R-2","decision":"Verified","valid_from":1700000002,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":null},{"kind":"CALLED_TOOL","from":"R","to":"Tool","binding":"R-Tool","predicate":"decision_receipt","evidence":"ev-CALLED_TOOL-R-Tool-2","decision":"Verified","valid_from":1700000002,"valid_until":null,"context":"task1","action":null,"public":false,"tainted":true,"cost":null}]},"signature":"ffe0a861f0e141e61d393bad22776d4afc3ba380e123917f483d72f378bfa89e417fd764b2befbbe0cab54920c4742946887da3ecee3bdab0b97ba7b1e209100"},
-{"page":{"tenant":"synthetic","producer":"fixture","scope":"test","sequence":4,"event":"p3","observed_at":1700000003,"coverage":[{"kind":"AUTHENTICATES_AS","subject":"K1","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"AUTHORIZED_CONSUMER","subject":"K1","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CALLED_TOOL","subject":"R","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"H","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"A","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"P","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"W","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"S","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"T","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"R","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"H","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"A","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"P","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"W","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"S","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"T","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"R","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"H","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"A","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"P","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"W","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"S","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"T","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"R","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONSUMED_BY","subject":"K1","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"CI","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"Vault","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"K1","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INGESTS_UNTRUSTED_CONTENT","subject":"U","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INVOKES_MCP_TOOL","subject":"R","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"TOOL_ACTS_AS","subject":"Tool","since":1700000000,"through":1700000003,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true}],"changes":[{"kind":"CONTAINS_SECRET","from":"CI","to":"K1","binding":"CI-K1","predicate":"retrievable_copy","evidence":"ev-CONTAINS_SECRET-CI-K1-3","decision":"Delete","valid_from":1700000003,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":null}]},"signature":"ba10071ec05c3e6a0ea282c0a69500d1d589cc0129b6fa23cd637ce68b1b74cb5a63cb4d8873bfaab541a1b31f8bc4e3e0ac04e278854dc00246b15fb5fb2703"},
-{"page":{"tenant":"synthetic","producer":"fixture","scope":"test","sequence":5,"event":"p4","observed_at":1700000004,"coverage":[{"kind":"AUTHENTICATES_AS","subject":"K1","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"AUTHORIZED_CONSUMER","subject":"K1","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CALLED_TOOL","subject":"R","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"H","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"A","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"P","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"W","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"S","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"T","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ACCESS_RESOURCE","subject":"R","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"H","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"A","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"P","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"W","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"S","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"T","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_ASSUME_ROLE","subject":"R","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"H","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"A","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"P","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"W","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"S","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"T","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CAN_READ_STORE","subject":"R","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONSUMED_BY","subject":"K1","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"CI","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"Vault","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"CONTAINS_SECRET","subject":"K1","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INGESTS_UNTRUSTED_CONTENT","subject":"U","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"INVOKES_MCP_TOOL","subject":"R","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true},{"kind":"TOOL_ACTS_AS","subject":"Tool","since":1700000000,"through":1700000004,"canary_at":1700000000,"reconciled":true,"permissions_ok":true,"all_pages":true}],"changes":[{"kind":"AUTHENTICATES_AS","from":"K1","to":"S","binding":"K1-S","predicate":"active_binding","evidence":"ev-AUTHENTICATES_AS-K1-S-4","decision":"Delete","valid_from":1700000004,"valid_until":null,"context":null,"action":null,"public":false,"tainted":false,"cost":null}]},"signature":"a940aaad1e126cd191d5c5a58c6304185b0b6a3a6906952ec92af7b1e6bb79003e795e003201451d9c03425786116709c8feb271d2d5ba8f1b5c656f4508dc0f"}
+  {
+    "page": {
+      "tenant": "synthetic",
+      "producer": "fixture",
+      "scope": "test",
+      "sequence": 1,
+      "event": "p0",
+      "observed_at": 1700000000,
+      "coverage": [
+        {
+          "kind": "AUTHENTICATES_AS",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "AUTHORIZED_CONSUMER",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CALLED_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONSUMED_BY",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "CI",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "Vault",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INGESTS_UNTRUSTED_CONTENT",
+          "subject": "U",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INVOKES_MCP_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "TOOL_ACTS_AS",
+          "subject": "Tool",
+          "since": 1700000000,
+          "through": 1700000000,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        }
+      ],
+      "changes": [
+        {
+          "kind": "CREATED_BY",
+          "from": "K1",
+          "to": "A",
+          "binding": "K1-A",
+          "predicate": "audit_actor",
+          "evidence": "ev-CREATED_BY-K1-A-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": null
+        },
+        {
+          "kind": "SPONSORED_BY",
+          "from": "K1",
+          "to": "H",
+          "binding": "K1-H",
+          "predicate": "signed_attestation",
+          "evidence": "ev-SPONSORED_BY-K1-H-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": null
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "from": "P",
+          "to": "CI",
+          "binding": "P-CI",
+          "predicate": "object_reveal",
+          "evidence": "ev-CAN_READ_STORE-P-CI-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": 3
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "from": "W",
+          "to": "Vault",
+          "binding": "W-Vault",
+          "predicate": "object_reveal",
+          "evidence": "ev-CAN_READ_STORE-W-Vault-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": 3
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "from": "CI",
+          "to": "K1",
+          "binding": "CI-K1",
+          "predicate": "retrievable_copy",
+          "evidence": "ev-CONTAINS_SECRET-CI-K1-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": 2
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "from": "Vault",
+          "to": "K1",
+          "binding": "Vault-K1",
+          "predicate": "retrievable_copy",
+          "evidence": "ev-CONTAINS_SECRET-Vault-K1-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": 2
+        },
+        {
+          "kind": "AUTHENTICATES_AS",
+          "from": "K1",
+          "to": "S",
+          "binding": "K1-S",
+          "predicate": "active_binding",
+          "evidence": "ev-AUTHENTICATES_AS-K1-S-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": 1
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "from": "S",
+          "to": "T",
+          "binding": "S-T",
+          "predicate": "joint_policy_allows",
+          "evidence": "ev-CAN_ASSUME_ROLE-S-T-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": 8
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "from": "S",
+          "to": "D",
+          "binding": "S-D",
+          "predicate": "effective_operation",
+          "evidence": "ev-CAN_ACCESS_RESOURCE-S-D-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": "read",
+          "public": false,
+          "tainted": false,
+          "cost": null
+        },
+        {
+          "kind": "AUTHORIZED_CONSUMER",
+          "from": "K1",
+          "to": "W",
+          "binding": "K1-W",
+          "predicate": "approved_intent",
+          "evidence": "ev-AUTHORIZED_CONSUMER-K1-W-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": null
+        },
+        {
+          "kind": "INGESTS_UNTRUSTED_CONTENT",
+          "from": "U",
+          "to": "R",
+          "binding": "U-R",
+          "predicate": "influence_verified",
+          "evidence": "ev-INGESTS_UNTRUSTED_CONTENT-U-R-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": 2
+        },
+        {
+          "kind": "INVOKES_MCP_TOOL",
+          "from": "R",
+          "to": "Tool",
+          "binding": "R-Tool",
+          "predicate": "effective_tool_grant",
+          "evidence": "ev-INVOKES_MCP_TOOL-R-Tool-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": "task1",
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": 3
+        },
+        {
+          "kind": "TOOL_ACTS_AS",
+          "from": "Tool",
+          "to": "S",
+          "binding": "Tool-S",
+          "predicate": "downstream_binding",
+          "evidence": "ev-TOOL_ACTS_AS-Tool-S-0",
+          "decision": "Verified",
+          "valid_from": 1700000000,
+          "valid_until": null,
+          "context": "task1",
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": 4
+        }
+      ]
+    },
+    "signature": "fb121326f8db291e7c00532365090b393eda55019cf3f0be3e962eb519afbb01bd5e7906b46e8f6e2949d417ac491a83a58440030d393cdefdc6efed5a4c0c06beec5018c8e0636ee4f42e048aee5c56988bde91aa57638beaeebc00b38bd7f6c8740956ab16d2a1b7e828696125f90ded7544262e0009a9bd9bf55c8d4ede7a55d3c49946094436d3cd23c248540cf01c3e34c81ec5ffdabbca24b67f1b76057bcd0a7ded6b13a8d82539a8fbea3bbece0b705f680570ce9b4c7469f0cf93d26942a0b5ebdbf8539465aeb7e66f88d9f5d32324f6fab0517f98643967a6aa63b73ce63e2169d4c1547ab88bd61497f96ba822eb5c5d07de26d5648e6e6e031fe855a26bfc0515fd387b56976e405a7ab2197620b35b5c2dac4f1acb4bb30adaf7370c5a9629235af9faac87e3c685680e0f053c1932e8fd1a7955e438486494c2e0e585e821904774baaf418f8f200b8869a2c28c590b60eadbee463273c83301628e49752540ded25647658f183ee88e0cc32f9e0060ec179a7c9a70de209bb2b9472f30dd0a54db09240c5ff950774410017826a294ff8577d0ca76a022e68ef63cdc20a958b903f4745b18ad88b7873814c82af90e35362abf29fc3b2c10cf1f7433a8428f99c5a922bb85b15ddc48929b7aa1141b5d0984185d4c8ce847874de5f79db3e098bcc08297e8949bc0e62de82397c797d5a38cf5f1423cc007f97e10a3c4409e41f281b7296a2abaa97e51bc9197cbefbea29ddc778660c28ce3de49c571ad6977999746fc1c261bfdb8dba1203d0ee67d9865f6e5d4d70555ba167dcfe8b4a946e77b8c22d4aa6b2dde88e0a729606bd04ac977248bbe570d78a911b1983d6485c70a0b0d44d7781a3d96b2d73e7ca906ccf83c4dc44e406072856d2d0070cfd9ce7b0732ace5e7687c2150c940babf4040b0eca449e79e2b0cb4a6834d19eb47f05aef17a480563da3a831cbbbf80689b68fccfdbb33c9c8009aeaee49f8bc97afb39a6f0ed786cb876f28b41bd0cd33b3a9396214b25a019b0f0635b78045ce4bd005349c2b60e2fe5be94f05c3f86fc8f2b95d8a7558812816dc416ddc0c797fb3dc7d44d728fd7867a8dd364cfb7090ac7d5a01b333c633b1eddb137d420b4292ada18f8d03875a8cc5509746970704f8b21564980caed3f905ebd9d61d9172e80604c40808b1521f4d4a876af895c694ac91dbb67e00cf625c5fe339da488b5682bba21a9d9e183735c79f61726165be65f62ef5674cacffa805a01d6fcbb1232273ed287376b1622abeab37306bfa5e296d753b978c4b0d09f02b0f5008cb9d7349c4432a4faa37997a42cf7a685599f6fcea31817ba7a1cc1ec0b65be4a0c32fc3949c8c3ae4e054853c4d5243ba1861e9c150ce90a49ced05380db655045b86b5541805f557e6c5e46941b015be883aba8922d4fd38a59ac9372825e265aaa9513457716f6d550c6e8ba0879bdfea8ecc563719753999dafd2655b3449ddc1e46d76e0d78923fc7807facde18a5225558aa6cecf96d23fb55bddd105853cd1821e92ee7d58124fbd107e54fba9bc7ded53017ec51df6299e209cad4f7af9640440b17071286b9fd0f31c720a150b8626725e33e57d8a28b3fdfe7391ecfeddcc62b9b297732c67a3747c2f72fcb2cb3407a2efcc0edf06c4c1497663691303b96896bab968ce842559105e2e768de71a9428baf4e83616cdc722cf2a54c2153775f414ddcae0dd8ed657ebbbf0afc96132c638f0e3c12a66a42f2109d23e3a0e8fa82b9ceef65e81aac7cc8d4981fd0e343023943a18244f21a4addc2f9d40729612d7f2975f8a21c2d858996d08cebae483b9e42c54ba9c46500cea0b1fa911335f944088d7e78515e0780097532d291cf9d0605c39346bbb7669680589233731217121090a7b16f347d12934dbab5bdbf295eccbacb0b69a7b9c3c73f7e4396dac3f9ad91ffc50a619696b5fbd3218c09b18c10e5e9f78fe342140f270eaa8f568e8387a137a95b1b2fa5479b2593bafd1c9465a2f3b0d774153e7fc0e315a02ff1cbe16a0e4547ab246ba21e6a653805a313dc1b4d98d44dcaa511f4c1aefa98d0e17d9326f46a8312a2d3fcdbf1002209a872d590c9b75c2dcb1116dfcbd9992444462a77f1220bed680442404c46023fc52a9ab6ec0cf8614b26a84d515fcd669c1a179aa9b37313397c8623d4cb85eaa3f9b2ad0ca5807f840da2c59678aef050ce0a3f4176106e40934b494b69b9feb80bc4761bcdb245112a52e7a7211ac568e9936be1f5a598791143f8468c0b6545190cc0bab31a541763da353e8a075357c0047d77852ef9f4008ec0251bc214d138d80770e0fa2c70f67c9194a6c7f78f48d486da6d72aa8cf20c4b085b9b2c87a8e068209426ee58d0072888ac696026f32f7ec2ed0eac734b29d49453b62349bb48d90a916eb474850e1a642bf7f196eefefae67bd24176a1619baeb680b739ed8044f3bc05bc97ac2229f9773902487375ef835ec91eb7d08d6d9a1498f38bdb649fef8c44fc5fb1a688d87b402a23f45cc9d057d4c9221a4c0a4b5396b158bfcb57ae85ae6bcfcecf6b2f9ff4215462bc2ab49ae3b7d703347046adb9bc100ba5f625ec50e1c6ab95e43f4907dd382e85acae5abc4af8749122392696b9474a90ead12c3510ad491ab9dabeb4cbc59f9f9c655614a192c3b0c8e4a8f008bc4e0ce72772738dbc40798403e520cd2a057afdb0427218932dc7f2bb9245ef625c934b966d12f2c44c2e4b8293116f5d26e7b6c9cc70e136c368bb458f0b715fe390b6555ddf9920f99af9d7e0764b87b1e79b8f88d3e75749caa0419e484fb8278fe9eda556b8879936a7c1eaa752d9a77eb09449765b51ebfd91afd7b769f3832eaadfea511804079d5727f221f25c8933e456b6d32ae9430e3ecb3cb5ab38d87dc55c69fd5b22e81218170c8b71b63d83642aadafc9b6f1a526830a74d9f0c6d444a01f4958e002b102623b5093f0ac87deceb467a4ef48c23560d577b84c6a704d00302eb70af1a9db2c8875e003be63d13e67acc4864d158c180ac6d6f796bcc83c5c024c01a9e7cd2708e5c3c96c8538ccb825437fd60734b382cb9467b1f53053ac9ef9d997eeeb97efb96d33c0e5eae8fd078d632f4459aeae21f6e3169964b67fd80c65fed7c63cd4122fa8c2a8b729333b81e472ed2d0faf09698941ecde425bb35de4c18a574d0b6b1da0ebf6ce5e7d34ef014f8b2dc82b22958f19b3c2143cbaa07b1239ed904318c4439960b1b76f31c961fef3ba1ea7cc03d2bf051104b83683bacb5ae9e39e6724ed78cbcccee5955c5b448eb4accb893bc42c8044998f8baa08d70fceced4b7bd1c22b8a35eef97a38f8b2364757fff2ef60254c7f08e9abde49569ee1de96fc84e6f4a873bc044beed1b6f578257b032ec19bbde56a9c098536bb09b7f65455f531d57be0f0a328671d36da21b541044c4716f7d710456e9e1e36945454e16afbf28174ecfa21c634d28f19943028c636a112123437999cc2ee09155cf0c402e0e08d9f562ccf54b682d3d5571b21b95194984cf826f760c9ce3a4ae74b29b842eb49f42c9cb266d48cc6bcdd23b832cad88de7e7f50e069bf5d7bf495ecbefa023766b2ccd944e32f07f20315609978484640501fd044c6be4b2b368817e9aa610697ef9e8fc4f5cb16a49bbf057c5376cafdeccf3a8e4edfd2e4c4f1d65e36ebe6de2f3f3dbdd75fea86ac39f509044151fada885562baea089ac3a38328d7e43c3335bbd4438ecda80973d35c2208fc5f26a8fde71b7efbbf02ef030278d35f79676a53edce463877d4108cae98ebaa248751b25fb70e5eb9313c2cc21ed8d73d94a8b0565ced5b1c75dcca62fa0c3ca86ecfed29b31e095f114b8fab17c858b719d5fd5e28148c96ede6ef9ecfc3502bf243bc4849c1731e05ac7592d347bc166833f6c3b1211e9e5a6707fa987f4b0ecf75d2315a898e0d1b85619464a90830b51fd3a243f35245bcb36872805545a060ca700efba8a862ea89bcd17042678e97fc0a66003e0a4afb7f06b7ffa50f1e312be66c86743644dc49dda8709d5ce273129d4c3f021ac34caf2946186ef908a4580a96ace2fb68811cbaa3cd8c12e67e5c0ce471aa153845cb4167ef055ce585ed02a4831ed65da1c3ef751c5d077ad697e5f991183a5960e00a5fc832c4f821bffd17a353591b817cd87ebe635f4fc1e9bd71a961eb7cd8d240db131b4a17e6a473100eb10df4daf5393501f029ff1a30595f21639d0f58ce36f021d7ccff8eac933954f8b8844e125f2764796cb5bece48870db311a2632d85816729d9c2b9d63f89a361c0a1160a0d10ef72bb8dd02f3df7d84058bffb6cf64ab111108d9281ca8f5d86d9ef908f29b8e8459cd22cf3932b186b56bc83c0e22bd0c03f9238d633e84e63914ff7aa2c8c3521468a6af0df3d404bb1f06146363d98e54089158a7b94fd3a6c0580101a0a30d4242a824bae8cca4b56ae8bc53011def71a8d46941c510708ebbfcb8a629d3adb668c1672f6928642d0fd1fa43d3dd7f03a7204d7ada4b36e2269603626b98e327a65c822d8cee33e27abc2b8ab949e97875630a843c6c72c762c0cec77c97e086b9497fd1ea54609d654607cc8b3e1264d786ef216535fa12a7f9b5cb72a109706f6da362a83b7955b3292f176d732fc857fc8de61843bef54259452948e3619ef13194e5cbbb7d67cfb17905db0eff925c84a9308a385165251b4b9be996a0102fca6e47814b577ec38886956cb3aeb84639baeb1e4713cdb43092bcc9c6a238cca824430df3fbed065afd37c4792385be2b18a78cc5f75e578a2487e10b156dc5623939ac36858737d44c70b048d097a114ee7291b981629e290aa18aa74589086c284cab99d6dabb2e05a11f1f1645c19fdf23d038da1f622d5304529cc094f5b11ac07b37a39dc7f8d3bd8b5b3b9df9305699ba294f38335f3a05e20e1925f37afe15b594c7ad9eb1451faa014ad759824c753fc31f57edb3b1b2a6819369d0c764376931bf8ede5738d47b8030648dc4d10190d60128305eae31c4388de032de95298fb2738b2b4ccb31803c8056f84c1209c364970becbb5cf2f61ef027ac46cf52652d720d462bc82ae3c9766b651545b50024acf79a1412897a7cee664799e2a6ba04736444cd6b96f8f2352d7936097202bb112deaff0d06341bac0ed59aa1a42f54373335bb9f391be4fa7bb3464bf443b71758e10e89d46f5bd107e5706b57d47a9c0b65398afa10bba3cc02ef0e87bf84a6e62f03a8efbf69d7980eef0e99c8d2af00cf7427694b987da4bf5e50fd825d3633b979560dfbf95ad638eae43e2c8c247436b962ffb46a2548c0099f08c73dc502fa80c266486c75416a4e58a170b9cfcace3565ac2a7a340f94f5554b5e5f665223ee020c66f2ccdd212d52846ac109d1184ed1b9c4a69db6a79dcff9692e09c3da9908f451d6d94dc21201b52fb88957c061d7bd3c01fa27803aaee28770cd273668f04033d446c203d6b4c2f2739c2be5ecd9f9062f144c4a0f9964a40a5d76d8ce12cac7b56b9a4b454f4101ceb72f660a1674125308520c11182030a0f31f23cd638aaaf0be5310eaa8abf00e221e000c897609b464f660fe7ba09ceceb1814dc0f48fbc19760ff9a531926f24c1295f0b633871571b704c73b5744ac13945be6e1edc7771954fd6484ca027fcda3d5fdbb65f7c585f0a5163f34d4d38b00a973421b017039e1949df38527c2e042155dafc66970988b997cd5a7c97da02020d8b53abda680892e572ab9c2a8a7464d41971496ecce3cc532859bec46ca34e8ce808137a23a6821658f1ffcdd4049a9466a6e725f647192ca8ceaf00cd699c66bd6d85f85335706535dd35f19dfba2be13b1090b26bf886e5d396cd2e2e22cb302df7ba5389e446bfeb3ec45b62f94ea4cfc34d567d0d8ec10d96fcad5fd74bf803bae7d238b97a5df7bc5f26a16916c91591ea658538fe2e8790f02951ecadea4aaab5f6bffacd0b1b601583d557c78c9220d730cdedda3fd4d057159e97ff0ef11c2a33c5c975bb992656540379ef307be601c74fbb3678f993c14ea870807a1f2904734e4b65124b60f7f02a41d97b7a571ef44bfa7cc6fa42b3a8b98d29874132068751603cf91d4baff74b456e925edb423157c9629a0a9ff99eff2a3e1c47da76f34f4a2c498b45ee3820cad8b94c10e9a218bc09083a9aa6167ea677dbf5defa6ffc3dc964acfc4512af4730b4fc4473a059af2c0385a5c69c18b5bbc73343ae26269f0f3b4fd55727aa443ddef734fb6d15ab949db5f3dc63b80ccc0f14b8e48bcb1bd9acc89fa7cba70e562f0cacf407b3bac55fbd4e6fb3f19449224582012785740bb07961f8f4bc2577857ae58794fe7a24c1a6cbf159f0d0e164b51536066750d425cea15244c4f568d8e9dacb5c0e7092b83919beafa68707a92969dc5080c4a527197d0e1e9fa00000000000000000000000000000000000000000003050e121e252c36"
+  },
+  {
+    "page": {
+      "tenant": "synthetic",
+      "producer": "fixture",
+      "scope": "test",
+      "sequence": 2,
+      "event": "p1",
+      "observed_at": 1700000001,
+      "coverage": [
+        {
+          "kind": "AUTHENTICATES_AS",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "AUTHORIZED_CONSUMER",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CALLED_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONSUMED_BY",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "CI",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "Vault",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INGESTS_UNTRUSTED_CONTENT",
+          "subject": "U",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INVOKES_MCP_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "TOOL_ACTS_AS",
+          "subject": "Tool",
+          "since": 1700000000,
+          "through": 1700000001,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        }
+      ],
+      "changes": [
+        {
+          "kind": "CONSUMED_BY",
+          "from": "K1",
+          "to": "W",
+          "binding": "K1-W",
+          "predicate": "successful_use",
+          "evidence": "ev-CONSUMED_BY-K1-W-1",
+          "decision": "Verified",
+          "valid_from": 1700000001,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": null
+        }
+      ]
+    },
+    "signature": "e7dbd691b0507f8ba32778175e7832b960855d910267f773327e6286ea91359576c5a08473e1067cc06b89d771181f3844217c266b8e69c3f0c12273aad687bf01e55d9875a40728ac18807a02789dd1b8ddda9dcec3e3d5bf098c9425e1d45a3b19b0e1396555d39bcb87e429eddc126cb3fa321e81f776d6444f700af1d2e8c23da8e901acb019f53c660eed427b2c826c40cc1298c292a61b9daa39f4d953597513144f3c02c925b126cc72d97e036141b936d68ff43a6f8f16deacd83ebc1afb9a71ccdd57b893106f8c518a07bd2a2bb5f53a5f47e666a86b99bd7d56c828a43c68f6896079ac77e06051ecaa743b4ad3cef338dbdbaf9f4751b84e0117a000a9304902872ef4daa34376b06676567f8af3dac666ae79490a23c2b40a8f8a6e3b16e0fe4cefe1f9104d006b51276c580e4fca314d3dfba9a2a2643552af5fe3ded863ad9558db118b028d8e533ad8641539308e8d7fa9b11d0ab43218e468e92a9612d6758f53253e375e3564d9455ca563bd29091988ff00d93627119824670a0d3fd166e2a21bffeea4384bba7194cbea1e24c8b17d9ddbf55c4efc89c0737d4a4e1167a44b93033e794b2452b82789e8b72f95427f099bdf9316b3fb86981188100b99b2723fb687941e5647e97510b379a5f1f13343720444914492eb9bf2ec02a54da37858fc73a9e64f3a571b11f77af23438aad9fa88db25ff59a6f52ff9f2f86bebf47b46baf6fa468f5f3dae011adef238e1b8a6256c224126b0144b432147aa557cc6e5d80e1ba67038574f7ed1b0f86dc126f5fd94ab9caf1e45028a3f4ab34d023948d6e756d12726a276d5a7f88dd88e79a086a449fb451c88db934ca89aaa248b86df31a03dc10f14118b3c8cb45c588fb71013974548a97098bac5634471eea53c7b9a9eead269adabc2216fc1d994a49cc6576275e32ead6ed2cbc0a125e232f85cd7010db147563ce8779ed5a976920bc029913d7c166fe4a759e8b05fe293a23c653a8094fb57d6fc9a09c7c2b074145f731db15ee399daa4c60c0089ae5c0f0074d1cbe40ecf299d6601c9800edc248a4d1fbc95478ffbbf06c86f071edc367bb6f84a57ab7675ba9b3c83ff33256ba2757e515ae5f9a0afa028d1bc34608801abacf7b8e784cb170cf734fdd0d150b866ae329b21a4544ddf6c55f8d2047e5cffb6b65eb74cd7bc06eb0a47b1472be91ee67a5aa39a38396cd34002fbf9c10b233fd4c4f24f3f3e64f366f3ce2a17d1af680ebc7e698017e5a4389bd9377a7ef2bc20b7087de265231adb80cf54314b5052485de552b60bb2b0ab24e42c9023fecbb9d312c411f76f64a0b63123c4e2d784d958c1cd4f3670312ddd789d7f221a1b5b051ddc575d4b487fe0abf85a8ee63c806e617bb718c7695b1d193e2c2535c6c63a29087ad7ec1da879074da7b22f9daacb09cb3d4d18856a8c353b6fc845916a9d40bfa76b39c3c6eb134b73b89c94bbd9e99ae6dedcc662be689d59bc9030867fff7eff543fcb0d539af530046d5f981702c05a76ce3ca0076e31d0a56b1578e3d51d1ff31b4c5d405a884e4d76761bcf61cb4d9936b835831b15e6739c77420c16cba25b6b538f7cd808c1d4146de03ad8d496a75f8630c258c59f43c95a573ff2579b4553fb6a9ef0d124e801bd35c1a4874097d15fd1f6bfdd6e2320a13d9301011800f9e2647f3f060bdf44b9225df207977b6d4f4450e692ab7d6cb449a2c440425702d8d7e446d31db7c8c186f971806aa9d71f62e4b5b86649db3ddefef5f58abf4ad9cc56e9f3486b0ec5fe12940354a207e8d13b0191b4680be547f649d83436242ef2360513cdd6c79f9b798e230654d02f7165cf4cc546c1f95d64d33503a900a2968d9b37fc6e6efef7857e87897850c79e3f26ea3fb8bb7d1a10f7270c872d2f508f3fcac946378a4c304794d54896a4a79ef8561f532e1475f6d85653632a1a0fd16ad3706b58db8c6abceaa714ce508b5d82d69fd2f143db1391645817ebf5b33fea5eae326b68c4235502b18033db85909be3be943c586bf8dc643ef66cb10beb75650dd5a261f6259ab72981fd4f83fc11dd9e27d862f7176285bb22980e1369326986fde66f6283d1b7bdbfe7acaeea2ea79d78cdda2cd405ad9edcee047480aa0269368370b075c0f9708e9c63feed05085fa95110d0bdcab6ea9172b2b26d4c98e88bfb10369a0b0209bccad21d9487ad953b1219b5b4ba9d0326fb0dd1c3ecd38f49720d8b7f212a3a871eaa905ea85fdd25d29ef47fe6f1b7dd291e37ef13aa35e29851b1ad69d559a7501ab8ace47181ce382d278b28021775e7610aec04a0ba5f04a1f0fbc7b92fe444de6a1a73e9769a47ae4b938bf6b60467586f112e3e7274856794afd7dbeb4e09a1bfbc0b8e1f6ad55336c5b9b0ecf319b6285ba99ee7dd3cbecb0205593e16c02410f3b563a0ad5be1b1e6f14460cb724d59b4d0f208cc7dc90b2837570dfe75302bcbdcac54272c2625f641e079e8ff558a41e21547021aef8666f3461f138d8fa55122b4bce3610f7a9fca937f63b609c8e36137778ae78e6c90f77e81149577ece7ba7e06070bd81097ab17294d0a04837ced0dcf0b99d3612260716ef6f9e91a9565e197efa0e45e9881e46d76e86857529a05b7fc91f36b5335a9564781f27a44ebcd6c3eb12c8c15d3728742b2392511e3cc2910b2e567c36d8f49c622b8d9afd2020014ee5dc1a6d6244fbc32f831d1a09a29c97383151769e3001f86c5869fe167c73e886247ed61aabec6b5cebfb3e1db910d4e8fae33b2d39f9adddd4acef5cd61a61a6c17c97e3a5002b494e161b215d4fa6db6c6b079ff53cb5e45b40e4586ddf6959a554a670fa74f49ac0e04eccbcf21b8bb842088a2c691fcf6adf8ff2982f64f03dae605cd829ec237109e96b24ef2fe2a4c3e020982c3db27e2b62f0bc24d655b08aaec84a2944102693663fde699fb644a644747ac52e48a349e2978ffa73d20c1135e28ac4c260626b09759b4de007ae640292429d24b946d6a822ff49b7a70f8801abdf6df7f17a917d2d5032017114badef889df5b857aa41b76ba539d1dfc9fe66536866cd1ad0ea9e53eb5a50753e1cf3985d0175352a62132e15388e6912ffd720d4baf919453bdec51b678df7b5e88fd2a53de93a1d3b39671b25e3be90421b4c06606c3ddb8b8bd2479fb303125ab87b491dc843802549750c78f43f4138082d8f9f15a55386269048dbfbf7e72bb2514ca27b90c73ff966e3307f65ce87eb6345d648a9b510f7193384cb96f2f35703045c9f336aeb966893ab68702209429711beff60769ac8bd6871c45b39bdc3163babcbabaa337b089b250a43928f18e6ff260a0ecdc8b16be306c05c82584b069f4b5acca16def3bb783dee67734d1f7f09528d31dd776f1266ec2244e566e4f341d5640160374a9049b0b841d4771e71bf2b334054d320996c4e52ac92be82d1514609136ec43c3524158688e878debb4792e515233f3aa3eb156aa411ea26156f7365d22b3e32ca5c24d8d009ba2b4f64ee13f9521c51ecc441316a4c3f9e9491222117d300cd8f72607f86b661ca3f28ceef6944e01ec4abd841a8319f0eb1a506360ba0fb95a977d5f46689a5d9d4b10d2d1f87b20ccf5b5e3d04d795241fc3a25787672cf64610163091e76f46c6b320134e5d4243e8885b622cac93341b5143947c0dfe0094b2e0f507f7cfeb9231ca02e3653c19171b7bf637597c7ae265532d9120138e18f3e3a340d2d1a0f338a1a104465a9f5057e1b8d20617a1c3229e26525d31c5e9f1a8bbb704529b0873bd3032c535bbbb9072606cbde21ed71ed4d62d44d78e5a833fa77c4d687886fa377d4fbbd14fb42cc15d800e012d284732d396a203df4ed2e066267734fdbff0414cbae445fac298cf92e4f505967369c1a232a00daa001891edaf158505b675b7402f385f732c6bd6779c148b23967e660ed0c0f600c1ec366eb3b8cccac105ec60f63c26e034452020e051b5801ea860290e17b3fe0098069bf632aaa41c90ea2b35bd8f0938b38cca0f1709b1cc6fccc4ef1105099d044019a3ce44496ed8a2a8b9e518ff2719b699c9eb7ba276dcff45d43f2bf686018dfc907000573af427323671da5cfcb816d54b32844cd6ebe2bc9cea6d122abab4f4e4a105ca835d9fd2cad6a4da570d81a54e2187d8b106281ff9d6d4ff37a4fbebfdbc8614de69b63f309d6087c5da4dc163fe3f56890b5defa904f797f771388db87f628cf07f7be464d175581ad623e018a1589286b376fd5cc1a66ab506cfaee8503ad39c5834a70f204e8543491325bdfd4dc58fba3eef91d0edd39b1b2ee060ca35615e483b4de37c10a1fe9a4175d40f5e352fb2d8b926e9a868766b0f23a8483fba32f78fe4b45bb8ae8e659cb92ce5f61ca73b9e51aee945c4df78153862df102f86a1551655c0904f0e5eb3ff3dc3c82007b2433f2afefb769bb1d9ca671ea3023393f3e42243d1cdf027f3dd6ddee3daec4b7d6d9618ec4e80bcb4a3576cfec7cbd0a714c0b06e967983a4582f167978534a53c975d9911fd7989e9e981ceed66ab9b54f4e220881d1f4a674ced7724cf53245f23feadd5f019563f034462aee16ac1babd6dede266ac8638e20db46403f62e02cc442302a4a31be7dc6b4477b737da52f4aafb8b8bca0bd3c4a2c2c7bd03c535cc61624f92dcca2fa8504ce50d78c69d8d71535b651eb63e75d96d9890c9636c982ce9fd8cc756d2b671f4951acac7ad50af55fa112bd3e79c6215f65d878e5acd88a3f2b5cf6e7c279fa0eda57a486cac6dfa446a8f42f4a4cccaf036df64c762936b92fc5730e6d0e1d49511b02867829cba47cfed123f851025b7e9346265a9e9bd6857cb5e960b8e8d8b2450111bc0e2d3b507b4a55e18f00c24108446475bd2b78d07a1b670daa625d7c0e6070537e36fa3b836f3ad19baa8d415d26535dff395511a1bab5925e3d2584dc58d4cabdb1ddf6647a356e5f4671ed49e79040c327a98798f3accfdc686f20a2ff208aef58fe26f3614f61fc697704a5e55e0684beafb6214a2420e1a984c1a377565841bc524dc5ff45c6f33c329499bca4da21464f7f51068e9dc164fce8bd0bdd5508b330ee5bb6c95997c70b183870a4d244ab89fc71f4797310824e9df35bce96812b2527d8ba66dab3b2712cedaacb202c50ec0a09048d3db241c4f424a47e934cf4f5f2eeb75857491e9e75bae16f364aa713816c3726a676a9ba8533553416148b90b5ca424bc7fd66f84a7da3a56dff4cec4d0026c5bd67d82182d7dcf94b5fe1af9539eaeae3a597c5c26941681e37f695025a8c18ecbd6f1a9d81c7cdf052f614ea0aaab65758b3acb6349518b7697c9199584f1f190d2137af33e1ec2f8063306170488e9c8952cc5a4af54789cddcffe03baff4d08df83c45b36eff9ed7d4283751e4fd25ce8038d16252a78c4ce56a93569d0e0c23d2b9e68f6a5a0302ab856f28334f5d7b2d20ecf59dc449e426647c7e277bd6a6e1fac71f7aa2952c6fdf039e46b63ba348a1d157e9698ea9cb16c7cf04a0b392da22ca73dff45a2c9ebad61f9eff0a832f475d60f260d883d2a7eb2fa5dafc95b167f30c3ae12aa2691339a5f8bce588c9ec87d63efaba54d56c134b4d947dc6020c0bf3249852209446085803ba9299de01d1d3331539eaea08992fe9439a4381080b41ba01c54b5ba6e3cb6db6b7225b08aecf1c5c9ef1794ca6987127aef4f8ed4371e3d3b8407c70505d6b42abe95d98f70539c5cfeebbbc77ffbb88e216b0b441b27d3741c876035d377809e89eb23569b2deb2ea0125ad31961cc720addb5003e8d4dabb80697058feb6e9a0d261ae49f0930993e8e160e17dd76ff71313a7b6f389f2d735aa553be5ceaf0c572bc09cc643a10b5f8128539166d44f62fccdbce900b1a9e3aac83376db4f8dfa390db208439a05a5d574152037de586459265bc96cf47977c410f8e754f477bd5a4fb45cc1a8a8e436165de575ffb0a79f79292009d00575df0193547316ee29ff1aa84e2484d366c81b3e8acb1b0d5484d89cf6615bb1ffd42367b9bb92aa9d0b3f3b3351849e5724e5ddaa4c4c138d5f63874f1b7b8bf4d4017b5ed8e02c9d9eefdf4be5b21d3cf0ccb76312adebe94e0de1ad1cb23e814810a26c70c8508d4f19ede2adccfa2a61156a3db3757bd2faa988da35606123a6618683e694b73f23569b91c231874de5dd1a8192686404ab147a282215f0577f7fbfa1cae9ff8cc54f5b2a0abc9e84958761a0a72e0bd7f6097b2a60055e60ef99b5218ede67c739e076e45287259d9ed9be5692267cc71e8b4c8849db3744b84ed1f10c0ab89f9e800fc042fc7e7e722edfce54acfeaaeee4fab22c1f7883cfc94bdbc79720496a60b465e62687a939beb3a51678baabec5d7dde5000b252e354ed7ec275492c31a77b94568798edef8041a3ca3acbddaecfb0a5097d3e800000000000000000000000000000000000000000009131b1f22283136"
+  },
+  {
+    "page": {
+      "tenant": "synthetic",
+      "producer": "fixture",
+      "scope": "test",
+      "sequence": 3,
+      "event": "p2",
+      "observed_at": 1700000002,
+      "coverage": [
+        {
+          "kind": "AUTHENTICATES_AS",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "AUTHORIZED_CONSUMER",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CALLED_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONSUMED_BY",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "CI",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "Vault",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INGESTS_UNTRUSTED_CONTENT",
+          "subject": "U",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INVOKES_MCP_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "TOOL_ACTS_AS",
+          "subject": "Tool",
+          "since": 1700000000,
+          "through": 1700000002,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        }
+      ],
+      "changes": [
+        {
+          "kind": "CONSUMED_BY",
+          "from": "K1",
+          "to": "R",
+          "binding": "K1-R",
+          "predicate": "successful_use",
+          "evidence": "ev-CONSUMED_BY-K1-R-2",
+          "decision": "Verified",
+          "valid_from": 1700000002,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": null
+        },
+        {
+          "kind": "CALLED_TOOL",
+          "from": "R",
+          "to": "Tool",
+          "binding": "R-Tool",
+          "predicate": "decision_receipt",
+          "evidence": "ev-CALLED_TOOL-R-Tool-2",
+          "decision": "Verified",
+          "valid_from": 1700000002,
+          "valid_until": null,
+          "context": "task1",
+          "action": null,
+          "public": false,
+          "tainted": true,
+          "cost": null
+        }
+      ]
+    },
+    "signature": "4d82eee1928fcf521abb7958274b363512924f4e2fbe85972d736c6a33c1111e2f4f26d04f6e0647124ce4c2022c1f04612f4121177e0f0070c73b5cf56a95122d357f7314bfb5d3fc529c8839fb85102e7883be2efa64b383905bc7c11420f5828515c0c7e9a948a0280e749a35fe3e4cc7da1594c7e6074cbb09822f1f2f12b08f616ae9f3edf7424537a5ccae315702088d506f8591e30e9a0607e301a5028d2456cbfce7c84dfd29e784bd0ec22142bcccec904059fb30f76d6ae11d25013c26752ec09f542ddb9f3e51a997785952831a919d24e403114a446248ef4cab8d49b61236c969d91fb8e73412299e5afc12b25183f80ec73b13eea2fb878b57dedd3334afc43dbff500c2eb6b2055cc6a7eee2c3b8ded222bb3fbf10f01bca76f42b62caecc315ddffaa918734b68a6006618ccf62b09dc5e4ea6a16f253d264cc0fa264d98ca46a3ab44b5a0de380eccddea78d56ec16fd9ed4c8b40d7fe90fb88887d4331ecbc647bc9c6d9dbd2c2dba2864b7763de6d6e1c25752fe747509ea12734378b5ab108996042cd2167cd79e12a4cfabb33858b6b5af44f9f04276dc289b75c964fda28741cbc8a447dcb54629d66ad083417506d31bd3314b9351596fc9fa74d7877e98f78ec030986f6d266e99b54e348bbc05bffc3254e4bc61d57078b9e09e216b40d86be9eec0efc831ed7d2b73bc4aec28f77a9b75da28421250dd503e44ab0f80c39a6e01b7454cd7e00e547b2a143df1b5b1e4219afe3d903b9015435d5b6b64f427adfa54cae0c75e46a30fdd6577660cce6695aa88ff507da3c01eacf9a04b39911bc7607beac800ae51aab5e733b4574e895b379ab629ade8daa7b40e305d26fe3c440d9addd464f47be99f813d487d6b4396882b926444dcbc46d637fc502171ef651041cfb5016880d7baadaa5fdde46bd3fce9596daeff164b6918906935c613eaff5942abe7ceaf6fa9d311143b4ee893eb554b7900dcd364bd7d4533479725b704da9a0748038347ea31ff4ad51e7996bbfe640302429d249bde8c7c869f88e565ffeff7d5a4f8912f77f1fc1f80e3be6329b55fc4ea7d7e13fc61046866e1f1cc6cf2be9ec10b5bfd13a4e2725c50e6b913f508189ffb4c732811b2fad8125d1ba9254d6a64629a02fab2e39076fc2fdf4b416fdec4559906d2a4b478b70a3d00225950db4e05c12466ff2aa2606dc37f32e2464387b95d6148e23edfb329a4dc50f844d96c14c66bba62beae4c4602192513be52ca84da70f105c501f378cd6a09ee54af8835a9d434b47aa4bf8617ebdb83121ca1e2a3c63e12a95b776083432cb312ba7310ad0ff51bb3e1f01a0a105a271c7e901418f0b086aea4d50bf06f90552186f8a4cc703b5baa0f85e506b59294ba5f0a6dcd724ddc1ab3db3b0673170b8813f41d42b226909c340332aff82b5ac2c9336025f866ca0be40ef9e6144ee5b9845a56cd3f13ec32260f267ebe332d3da3d21bb2c23707a6258749abd0354a4cfbd83f049b828a726e137304c1063dff9bc39376d64e8ea381f948bccf341d0e90dbc31f38068ab4d3dc558760ebd8a90180f50a450b6ab30ded00b6dc323a6c35960ef9b5e9ea80de9dfa4fd55c45cedcc2e82e1991fb0df0fdb02f31b845cd0fb28a597c1a5de6113ef30437445c03df51e7ca7f81b2a89974eae364815a7c75776261f8968fcd650ae6038d5eca1d3d6571cb30226258ca94dce746de900263eeaa2087b99f1054418bce91cf14d0646f1ba7d948f657cf749cc56ae5022b643fd7a5ee5419d53a8d1a09e2ea64222ea18e1084a87f23e94fa32acc039f3b0186bdf33496c11812b281c2fa10accbbd672237b145dfc17b8fc091d5ce9e4f1bb047b6eb5e481d79b28c77c85c908c1cfbfa43e72819d9e8691b4b26b94a33665466a4e1a39316ba2bfe44e4fb843bcdc10073d20770d372e1036aad4b81354c1de115cdecf8bd2f15d75c0e7cf958c7958e10efc990a89a6a6e911b386522770fbcf39c49c89e5c306364c919c39606a9ccdffeba0b68232872ce0662d39c9a742405cb9c29256f083ac3d154a34d28e6e7fa36cda17afc60144c3e84181c979b5883c1fc510ca969cc3312fc66c20082a4b9eaa4236928e1e900117295b60d6b0fe6c8850d53502f6ab7fe4961cd6ce32c459da8ae5305e6b53a3b21bfa57ea866e3fd1a1f4a97debe20cc810c718fcfee25895aac5700ba5e1cb091b404330cc549898f5c9855cf100f803a94b2c12efad720cafb3557699f3489795d9373d42f82eddee9ef578763c3c5e2d94c999e201b79fb65e709e9e251a60df791f65b176a11a2a5eba659357cd8ab4ce593b2fb1a0898ca1917af1e0950b6758eeacbee17c2aaf9fa38bb465d4fb220fce42c70eb44f3468e17ac347bf2768366458061900db4958fa38cb62889bf7dd66af189140680b875ff46e9ccc806460a07b1bb9a46c17be75a906c014a37ab3720904185f5b031058aa07cfe5f814cdfbd5689b59dc1ebc36d78e2220fa100f946a88223f5e930c4b343eea8b1c7061fb73a7d7631c0192c4e42d6f320490f69a54a4ad1bb168a786a8030a28e6c0d4efaa1b5be68a13a642a35b9f777cf7db3097c2bd0e37dcbd135fc79b0bd063d1d53364c006ccebcbab525f49a3623f80aa361b32fb6f5b653feb2fbc8f2214b451e6e495d000a537ba41153182a0f0d69ed468c5bb0ac5cf678bca67d1755460a8c3e24bf4256238b430745f269fe74c55d5b8f18da5962bff7067d6f75bbcbab9bbeeeb30a0fb4509732567d98f9282ba478e8577c92b2d7b07e49ae573a430c67400b15aebad4a5a2bd9cb82eb6cb39ee232b6859f81c346187a76ae011ac9b2b5691794e7c36d9eded896ea369704ea0654e82f1df5f79429a36031978bf737c648a90b209323f5bfb51bd1f738de8d9f77ac8c54d6831de0a71b658c848790c901e57340d01ab45735ae5ce65a2ed791f909541f1425f34b111794bfcd3f63d9e141afcab94ea854d74c9629ef488ace8742a2cdd25ba4742e91052520c1b1edf28c32cb3e5b95924ba57e75ad5e3972c4b8e5302dde40c0d7769d1def7c7ea46c051b3f2a587b44376dbde12c8459a6a81eac5d2e59d5e8274ec2e3a1dd8829487e7ac345209064e2c0031c6321e0da06e0a5f884ddfcb9f3ec38e44904aeaa519bcb7a084ae37cddb7fd8963ab3428425d88110783934599761f2ab69cce425106cbbc3e4ab136770a83714aab76c689c83f6a1c78762392d6552cefef46341286b1cb9bda11688cc44864a23f3e811673962dc3617f47c5fa2c98e25b140f31c91c095805104f2615cfbe9b5425828853c7d94b4e04cdaf5aa3f08e9edcc307e97bdc1d7d29fcce6601c35cf716d6fb727650e13c7e0e4a26c469fb17ad49a202acf0654ff0c86b4c6ef38484fb8b18937718a0cb571a1a49ce09f5e2df80f7368354961e5f914b45f78d91e0625e986ddb44796195007bfdab234539acc41c07fd33ff7ce90a847b1befde696b7deb789101974ab2014d07ffb94e76d836911038033a45a7f40349167484632428f8a06853a7658fa1ae971d1a4d932259146ac4e19bf1275c7f7afbb731faa27b2b2bb2ed5ab00448b51f287e1b5c6a68aebd10124122e434eaeceb1705c6b63a9caba879c13e6a619869f5b02d3fd5fe83325205b6b995391d6b447fcec4da473f10f61f06b6d2e82eb7f4d2de2fc8354dc7732e254b0cfccf4351ecb5988f1b4294508b7daa25c6c0be41637c97faa79877093ca471e17d3d274ecbb0febbcd99cb92c01c6b5787c176c1c69f5aca36deeddf0070cb5d25b80f76c06e7433fb793d13c3762435f524cc6cd4b2384ba02de39184828ec0aae65e508958597ddb03a199f293f6278c293fb39da37edde1e9b1593767f736b55f4083fe1b2bf7353447e3a591811d9bdb9f0e33cb2839d37051563fe60010c6f9f3a9ff60f33e037b96fecad7fc152c778afae7226e3ed78da5cd88da98d32fb1fa5bd161da4b5c1498b69637b0da56ea4bc5a9c14bc75732b84cb434824b3aca02dc3d98dfdabec57d6129a5d8dd7436dfd719ca4574b7f2d0bd07c3802314a828580f749fc9511d432db8ad091698837f8dc4ec50628318966d1730547175caf22d6b1ad51ce5a9c6be627be4c6c64fb11f3719272315c40be745bd469fc6639f0ee84a4928aaf04ed28bf26b53515a9a8ce3806ebd6a6016aace5ae9e2254a93920463360ba6f10ff40805a18a8de26ed053586c814d5cdd87eec9bb3d716c06c34c05f565dde28f0e976202bb3bbf6a467e24ce0e9587881049a40ba44306ef9306aefe9ecd5782fba4aa14b06ce5f469a061265b6051133aa9170eae1b9be64e3a840daead63f33464f6c53a3911b5ae56e2e7dae6f2bf65f3af627ab5b33bb99ab8f6f7a801381fb770196b71d29d65a733f6fa14cab86af49a40c981b44b008d83935f604525e981ba581bb71609e8752a80d678c71d4428646c28bebe4509f310124e60ae618c6f042af440e5bc4373fb42cc6c379ed8983369fec0a9085545d2a02e4a6300435f1a950ee5da90a5c4d2a974ee4766b4e512c991f9f7ca37ca67d4284415ba5619c0c6644b135cb5865a9233fbdb0d85b304d18627c35a8802dcd2d8ff3841640ebfc2a4d38c0eedc9a8e69ce22927c58b4be8563f47388db0a8e7e994a61988f032cc6c8632d3cc12adc3ea4fe001ee05866fd4670b6d8c2b0458a602ce26168b51bd4a58d5c88bd3b68cbc572389ab4a9dbb502324da8e6c1bd0b148fede9eac201aa9979a55e84f81e216a2515a46ecc2028182a2ef89ba8001f4c55cf85c260037647f2d4077a50630db4d873da1c1c52d9751b4f8cf05a9fef98eb00c1c577cddd60a66a6cdbbaf9381e1ebb95475072518f284bbfc2c97bded26f3857a7ddb0a4618c2afbef74343b94e2110d159f0e9fd89bc44b12e08ae405b09dd1f5a7b37e782849f716aa0b80069abe3e112132f173de3cab1f31e4ca1bbe62e70fb96ead235d27600f2a74154011bb35b3f661c69cab1ef4534aa03f93b789fd7900427043a08960d3faf994b43464e65024daacab9fa249bd17d3e89a5c9af69d1261142e1791634668ba8818689093caa5cee992cfecd1be18a46f97fa23aacb956ec944e282b9f8d937702c3b5fac463aa8bd87c3a4edc763fcd38c6fe1c7d44702f36b41f65dcbfa7084d9ae1ae8d87b4bdb8bca1e0dffc53676ca4dbda7e0d21f8e3a79cb23484e7ea0cb4e59e118e70bb34b1a6607dd531d78e1cedd29f38e3be82f95302efdd27f93ebb14c42a9729a70f13e0afd595563b1a534008db9768a074793bdf58cd27f47c01c1adeef68aca3cc85c4d123b9ef8440493018c8628df7174565216224feebd5c007682f005d6f7cd6d5bc37ae12f3395455277765d23ed3a0f86184238f634904d63e15bd7a969999cc37dd007ae52eea96d7c6b8aeadcc63b3d7414087912f412022ba8f33313b282646eb07b24281582f5f90115f1b346ca12f948832f2766f89cffdae422a1a537727e300ea789a97968a0783c012d946847c4f3a131080990ba92ad0031cd58ed82371a79a99691217f9d0eed28dae3b8feee6d97579969a14e459fc6b2a1bce6b0d201184abbfad35c53634988c7b8c4f0bb47f1ffa537d2df2e77ad0b6e82a063fb3fe6053f43620c4502faa28b221b2aca6560cf98ae6ce28d902ddebcf85e3543abfee0bb1e725ede8dcec016e8d14a1ae6926d39c247d5d347c349e5989965a676462819a3e616e4a133f746ee49cfd12b615c5605542a1301e70648259442b34ce640c52f4dfc92d870558f4d4614b3ebe18c10606985f0d1360f55ccec0b16001f7bd82ebb755bd3452a21afdbb8978e7284abb15d64656aa1a11a79328906a42558106290ae1f6502f8ba115c309ef407b90a70eb99b3a082c8f6ce03af7a077a17d3f49f263e8f2bea0b0a2d4af42b486bb5040b085eed7e65f26346a34b2475c52b2a8740a3c9bad82cd54910067792ce1bfb19a7039a3e7131f30e19c1845ee39717a0509b6f2259a81e47558e5a8c40870769e087dd951612ed5542e952fac3422d01d3f233f1caceb22319a1e1a5dc1b598343dd202c8b49d1d96ad7258bd7343d14f5dc39983dba5ae89adb979e5ece6af8db04361000aa65c23088907863a8b2c2ee36a27ad3d5b41feb51ecce2eda15b93f8610a41b55863f3003e1b33eea52ca84cae8ed83d072270c9a0da9ce0ebd90bad8b84ea6062cad4da0f45ae2f2a52988bb400b6477091404a0756dc6014c718add415867dd9a393c026c1c48205df2b64398c05881d3acbf05287cfe818c33222c3ede18ca5964c972d3c63ac3a78852011880c2a0a5614f2a7b6d66a2c740ce7e2b4b7ddc7c8b7c3ae7ed2f39409bb3c9cefc17435052afb7b8fa010e1a25345fb2ec040594a1b3f711283b5297adbabdcedcfeff303b7d7fa3ff222753570d202f30373a505969aaadd300000000000000000000000810181e2a303440"
+  },
+  {
+    "page": {
+      "tenant": "synthetic",
+      "producer": "fixture",
+      "scope": "test",
+      "sequence": 4,
+      "event": "p3",
+      "observed_at": 1700000003,
+      "coverage": [
+        {
+          "kind": "AUTHENTICATES_AS",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "AUTHORIZED_CONSUMER",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CALLED_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONSUMED_BY",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "CI",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "Vault",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INGESTS_UNTRUSTED_CONTENT",
+          "subject": "U",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INVOKES_MCP_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "TOOL_ACTS_AS",
+          "subject": "Tool",
+          "since": 1700000000,
+          "through": 1700000003,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        }
+      ],
+      "changes": [
+        {
+          "kind": "CONTAINS_SECRET",
+          "from": "CI",
+          "to": "K1",
+          "binding": "CI-K1",
+          "predicate": "retrievable_copy",
+          "evidence": "ev-CONTAINS_SECRET-CI-K1-3",
+          "decision": "Delete",
+          "valid_from": 1700000003,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": null
+        }
+      ]
+    },
+    "signature": "e6a652631df5038bf73f37782ba3f823ed268d337ca634def11d6db9404b85c4da74e323218a6ae58bb4136b4a110872d76a670eb482c12e7f273ae6a4da74a17ce7438ebe25d513345fef8f47628f45a1ed3bdccf68524b6a35733e97ff928ad2a613baa0c8788bb12073f80bb65a5e89c23a95673ba86980f762ede4044763109a6dc49c139c5eb92d2d812c2883e133a407ea4d83bc6b67fdc0f470509504625ea723507f11d5b81ba2665984d66a3887e4298cd37ffab539bd6cbab4eeec6e3d283969f867eff4813d9d55eece7b89df955ad71453a9004b9f78bcd42ade7dd36338f3a171192f4641725a930f7fe62a42de8923bcbe6b366ccd0655dc8da09c7266cd7ecd3b961f2a0f1a853e163db7b19bee6a13a0f4eb061969d4f6f4d1b45ab1d11d7a8c06ef039482321fd947c911580a3430c545e9883cb344d23147c23b0e259556d1a4855ac74bd3486ca4b33516b789e47b8d5435b2d7159ae32f6e1219dba25326fa27457142114bc430d5dda9404101d5161b2a2e3924b358696ae859229440caaec9452b3f6d45dd3e2f7976f760f4727949b4ecfd61aeb89d37b52fbfdb2b8e0d3d1af5446f8e178e93a75d5c7868622ca55a7cdbff1c165643e000acda81284bad9c710b66cea68397003fb187e26c6f0805a7a805e10d8675ad52d8c068caaf3512006b043f9a8fae699635130433872fe3ff369faef4e94f5da54bc42ac24bcd50afe334a364e23a209fe933988316a59f887ddf3fc677e0efd51f2a47e913f60650743aecde99db09f06aae84501d82275e807473ddc9dad838191c63fa36d0baf0d6e7e6c84bf569c981aad0bf63ca4ebc4f2a70d77555ef8ecae25fbc9c554026b39f95c5e79af1994c7e33a0e4506f5884c52b56a5c53debfd0149b5cfee1c4dd4a2f0efcbb336b0cc84c936bf5ee457cee2abb71047e81aca287e44b5ffe0f18640850d71a5d34eb2a1a9977ed83046751e9c31ff29e15116f72bb728d22dc6be6bfa4b275d0ff2306054328bf3d64aa6a260dad4edf70bca2205e6788e76e932363b30895afde7b0df6e6676abfe08c7bfe6507e1afed3728e0ff2489d55045259d11669176c574a5d75ccab3d480c93c942dcdd9a9ea99e2dc70871c89f4a4a5f558f8cf8f529c90c2e63ec32eca4c2328c7abb38438c330e2b90a8262818cb4309fc94cac431f751bf5ee52750ee39f38ba4b573f3ac0b28c6d0645a6b5b2ec67cb4e5203428925dc4bbf1a8e38bb76ed2a6023f65adc0e86054381636081df818d5c20ca34d3178050b0b8660ea40de39cec671af5046083df9a6ecc25bbbe235897b44961d0a6108c92a8c5f8a3ee3c7a0a4c6c33f019362ccc6bf873ca097ea4e5da2c11b9a7d528c1abcd75c215cbb961441df64775052fec84d12176f55eeaf304487353d3919b52a9fef620e0a41990f41eec31e3dcfc58a71f99d41315e25e83f5d73085347c518f61160dfc5b2fa9cc0f61579a6f52b2a57232b6be0bd4de848dcaf4aa53ca05399db7330e102683441a1a7b8b97f026d988fc5f6d15727bb2b82f633ed8dda7601be4a5255458ed6406009afd2e6e038812c6dafe665acca2fbb18d76e6a8495c80378d052d5ae940d55401fdb9c6776923167c9e1570112d8b0e9538c9504d4b16499cbba276a7ded715850c286c5981f0497f230363ab32a39df378370b8db61bc77fa15ba463ef637325034cd47bd01bebaa0e746d7080251217d252ca04011808a06bc71eae4a39de381532122b3cf5e243d948bf4e81e954017544357e59dd7d3ed819e34dcf9c8d8d336f84f92acd3393076455fab1d414baa88f69c32a9bc335a95cec687bfe8dcd413783ca186d889b06dcb860bcab8cd33418d811074f9170c4b0103a24fc9628508cff42202f0c33bd8ab18dad75f4b71b5c720d2e78f15cf429e62f1043417a6169e6337853d3aa1e65f3e7148cc74f3a0efa481bc895668e231f69141c7d1b90276ad7d1f3d7fad9f4ba93dffbd4c41b325d234bdef1b81e9347a893af70448b3539a4963cb4cb44732e974640794aa97fedf6767b4714566ae01faa645a686844822b0559e9c9c577541b0fa1cc332ca8b847fda7b2690cac9a98aba22fff9555ddddabfaabdef7adcc4c6efde73ebc2728f889725a2197aec5bf14d1a2e9e96c23ff70d3b5fb663ddb16db638dae8db9792ec37d545561002a4f42c545f4dabf2cce93cd24127a3fa57900dd595b80fd16b45e8d3f46ee43c120ab13a96f5d5bf59d59e6a48435cfc3b82dbe74938a784b781aaf8c7e361af2ef3c8c2404d269c9d753247b10459dc98a148fd8992c6c828f05fb7263efa89ab7feac2a5c52cbe68fdd4f7ecb0991c6f62eec33f5e325de3df2de5cf72d154bbc0325729597701b9dbee9f3353302d26db84cc10b30f53280ebd9928e91b74697c2cea3d98309effd377c9035589479c583af388e8e8462db0c4ee5ae3fc0c41472b761521272556ed080ccdc2f0940f7870d279a9defb15c98e124d7c62f37e746b08a9760f9d57c6ce0a1d6effcde640416629dc00269c8db780daf579bc878fa8975fc1e2a7022bd70a512cddd78000a79459abd35414fec46f9c35dd7bffb3ffabdabfcaaf1426b88662b8d79a10cbf99fc02fa4661a6c4881a7a37e803501cc3b365b515b0fe4ddc3917c651e90b80ca9838dcad3178e428c2abc1bb3110cc641c8a82d0245939f2db3402a7c51f1824f6c85589fe93f0edce17ee754afcd51795bc9ea0d721a0e4035b203789c39a1fc3a9f8e7b996bec39741b8b0bdac3f69e37ddd19756632f0cdab458646a2dfac389d9b7a540433df075005c10e11d4fc18b0d818b779055972ad003c7fd5d7372d8c83bd2c9a3a20382af02e2f33805bf724e53757681ce770417c7ac4b4cbfb35b30fa270258b1b553b1d7b7cd03103c4883364351b7f9024502146541c63ef9eff1831551f5d35195782c429d4ed2aeea77c7983946e23490ca2604bfbf520dadbcb36136eb8fff367015212b327bd3ca2e9194d2ad48be01195e82da33b3a7831f2697383d47d8533f4f830d6b6d266281a6572e204cf605285093a1bb357497dd3459c7ab433077ae94d2ab70b0accb6a86f5520980eb9a532baf252ec314914e44b64235ef852b4033e934705e9c743494b34dfdf0333dd777e80d470d9ce8eae70eaed22563ca439a5f524fc4ccd581e4c60ebea10fb1fa84a77eeb902c509d5d86cae6211ae2aeb365b20a8125de301f70276c2f676f8cdcd5c833443bb5e4898db534e07ba556989c44713972b4aa2fc541b3238fe1b3e0fac9e3d9e4e077946da43a377dc001fa05ee43385c5557f35477e43857046226ba982bebe544c1cd3a82f2b7eb29d0a360d3246bcd2e1df3569eb717ffb7b56d8a3ec01576d9e47f6a8191957934b32f8c12634f94475f36b6162d90d1f18aff95ede549953646b9df3db4d6e226299ba127a7d82e4aa449066a75ad8f6dfc17e68d1833e7a6f4882f8120b2aa3227402aea4efa309319279446c3bd8ef4f2d7e15f2bebcfef18c675f500cfdbf3abef8c5f6dd3c3d8a5d7ddc33f37c1dfa4f2c78842ba482e7320a60b298eb26a54be0e6bc1d716effee27ea9da090ba5dd5cae5f55f4c0ff016b13668736cfa592b1ef96129ca866e5172642c663ac9ca0f43465a550aa81c55943090a81bbc0b2f03a6e90f98d68a2355d9a555e266589744213cd8f6bfb785d9c723d41e49cf65096db927ee5148c7accd163192deaa03748b30dc9dcbc5ae1affd6a4150083dde7de0c5ed5076f490c3d1ec693c2292967da974ffb847a9865dccbe81a2dc3794a1726fca5ce0d01db50455a84701cf64514359313330f6056dd93c1a5b612f2beda11b676ef082fda988c45dc66c2b710d5dc1c80a10a8984953f5cf78d74f50ad8fa399a00580ec23efb99d56ac8bd1b39164ffcfcbbfe3af3ee21bb188a827da16f1e4cb05696ee75716a3aea68765b510e258f8a60da598d7ed54d326f62cceb433deafd8944461396d3b1c01cb95faabcd243295d018dbeeed89850a0034089d1bb5aef161b0e364f53af0b7c0c8fd951366b729e5004b26657577e9470e054f68aeb3ac39c1e88e57813d9ec46fe0f50eb478051b5797a045cda4f1b89ff670f96e4256d99fa87493cc8f0d168de6ff0989e63837d533e995c4b8b197529846a77ca572a7aeebd2b275019df6b2f1a0c17d264cdb110b730a020fc31ad3ac1a6fdc21d61f41f903e7413fef86a95b1df11ac0f60745a2ef98eaa55a1aaeccad26d21a6382b599a8fefbe56f41f77eae24205809bcde9370b301eabd7c83419139aa1c7f60c64bf9207d4d027308b5c177b31fd9f8b53c1434e5151d90b59ec11a693996d9fda0086b4d026772b12d0ccf86519c36e95f6d47c28490ffab6c34e7f18e01ef8347df9fe1747150c20406d9771c51172551a0481f68843fec1370d83b44874d6dbd7f8dbea9ec6bcb79f6b37f10690a816ab7335ac710f19d072f56abe4702810a3d0cde5e051b59291919ce798d41720634ce2cf875e8cc469a5ff9fa08a61519eed63b26f8a68998da96ca982bf58963959397730af44ebbda17b9f735b1f38f107ef0968ac38dc14f83cf0ade409df9de0f8441e3b25d22882b910361d2b2b8ed93d03ce76f33cd01fe0af8265cb7a5f78be8b697359e2209349fda82c0257f0137ee2af35673b4fca7c8bb9d341b9e933712d171273489737c057e2123fe8c3b47c64eaf3192905e5ee4e4623bb0a1d84b6e1cc80f9fac618cf364b8bf161287db58e2c5484d5092e99bb821d55276ff056cc51f44f48665bb399084179090b223f841b3f24c4f138822bce116d641552f9a70b9cc9561dece007766306c584bf68f0ee2c833e969cefabea5ca5f6a571665be48751e83bc992d62630f69f1d6a44d3317060770a3c784792fb791d7d39905c8ac8f53f7923521f233e5d85f7ac45f4117b979cd1cfc7e4838065be4097c096fb076afc29401c4e107937318ab66f18617e00f653521fdc173fc02983a19d78e23b1795fb828e3e1c831490745fb312d2eeda905e0912c516c23aba671dc6991c3964992f95e697d9b1f6c415d985924aea0775bcd0a7ac16417c637e236af9d445a092fa6fceba98d031e7f27809a36c0ce53b4c9a0dba2e0a81324f7da002a8cc8c53af7a6bf558f557a2e76b07c34bdea162519c693465511ff3e70b97124be5c2f5726df99972198594aca9d9c854fdd2283491f6b0de8a9e4eda1431145abee6d90d17f8558d9c7268403954ea10498c8859fbd75157d4728ef3fd3321873f80a3969c5b54cb714bd892da3924a9df8721e06f07a03fede4f2c62a9ae2454f49b8983d0765eb8990acbfa0be83f5bec8701dc687d760894586647e6a015900b77358bfd55e936cf880f4dc29a78986cfaf893070ae39c808985eed35d5f483319b4cb0d4a5bdeff91736fd06c421f5c06df60e36fd8324e17e23ccdc83544925ae1e6a67953673eb322ee4d21b9577c0638b4bde35f7fe2c68ba5b66e8ac9353b6b56fe662c381fa76521182f91a8f698e19d974ddb123f4479e0f63fca9cc373827e33d717a66323a00e9406fa17ac507714739538895c7dac841dddd0d9dea5fed240f9517346d04d85a4cb0afd762376e146071bf44134b213c72e7337fbac679f12b03747bf42912bac65fad5a1048777a6370ad4badab79ccb68d7caab9c2c3a311399019a374d8e168d09ba26a4d8521b437784c4ded3fd3b92e3fec474795566d185d5ad7cc9e05435f90aa17a2297a0f2b5c9bd2e5de53ee4500e715dd7a93c35e8990f2bfd0a299b4c4039217f728271d89f092776621a7a5bdd85ba28ac4b6d39de8b03e9842041ddc78e2782cfc59dbf82ba6b29295c9ade005af9df429332fc560fb690006b555b99c538d065b029ede93f8abdcfecf442eabc0cb9c671557a8639bfee1afb891871358c3fd4cbc22ae822d50f555b4d9d2c04eb806df785885edb39ad3fc64b69e6651038b6c79b7b4041cff404849d8684e84b3062bfa65aed021c5d63dd66c8d8660e6bae118a23ac02ffc2f516a8f50af8f44b4472f7199c4c969ce9929216e9ae2d5c9ae0fc878a33fd94b81ea2f3699421d9cf49c806eefe98ec795c8b194b6eeaea778403b9f2b26ea202adbe698ed68675e07c6e0e72a67e9ff71757bd669d309d42e6a419cfb5292f16f431c17506cdcaa7967c93029816f5cbf421982becbe17822a7f7ddc1b798251cc82dbb3c77fe6c4b789112e15c58aaf665cf37228969c136889f04acb51a185b79a11cbd971185cb58dc6b6448b76dbf94e4ee8840eafae057279fd044fa66b799133f2c8b5124b0184a74727ba7c8a3d3b2f2b3aa385d73a7ab5ea8bef28490e628d52789c8cd2701186c92e1e3b8c5d9023e7186e3283667d9054c52678bb5c46896b5c3060c2a2d3761686d6e9698b3cef247656e9ed100000000000000000000000000000000000000000000000000000006090e12191d2b30"
+  },
+  {
+    "page": {
+      "tenant": "synthetic",
+      "producer": "fixture",
+      "scope": "test",
+      "sequence": 5,
+      "event": "p4",
+      "observed_at": 1700000004,
+      "coverage": [
+        {
+          "kind": "AUTHENTICATES_AS",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "AUTHORIZED_CONSUMER",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CALLED_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ACCESS_RESOURCE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_ASSUME_ROLE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "H",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "A",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "P",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "W",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "S",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "T",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CAN_READ_STORE",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONSUMED_BY",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "CI",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "Vault",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "CONTAINS_SECRET",
+          "subject": "K1",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INGESTS_UNTRUSTED_CONTENT",
+          "subject": "U",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "INVOKES_MCP_TOOL",
+          "subject": "R",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        },
+        {
+          "kind": "TOOL_ACTS_AS",
+          "subject": "Tool",
+          "since": 1700000000,
+          "through": 1700000004,
+          "canary_at": 1700000000,
+          "reconciled": true,
+          "permissions_ok": true,
+          "all_pages": true
+        }
+      ],
+      "changes": [
+        {
+          "kind": "AUTHENTICATES_AS",
+          "from": "K1",
+          "to": "S",
+          "binding": "K1-S",
+          "predicate": "active_binding",
+          "evidence": "ev-AUTHENTICATES_AS-K1-S-4",
+          "decision": "Delete",
+          "valid_from": 1700000004,
+          "valid_until": null,
+          "context": null,
+          "action": null,
+          "public": false,
+          "tainted": false,
+          "cost": null
+        }
+      ]
+    },
+    "signature": "ec0bf94425379a845222f8e30204db52b7ba155248842c18f0c395f33fb91f37af78dcecdd587f48b5a5f3408d3af2f12c2f2c05055955282adf1434d6ec94ea42ee5caa00e7c662a304af9b28ea267fc0a0bfde58d8a7d8da2832763f920d4fced28774eaa52f41b44f03f23d1b32f8195e7f0133d0db6805184bb40e9fd2d493e7ba68986f8d57cd170c3ddde534faa8e4093fef811939a6b6e503a23bd588f9abbeeb3ae66a774fe8a1844713173a75b6e74276a5e6d14fa038a0a4af169f23509943c0f56bb9ddce59c251c62359da6ad1c63eef13838d61221d5b9f02f50b1ae90c001eedc97fb395aaaccd77c03f37373ff8df2425b4a7e89ee1b983b4f920ed3e8aa1a64454f69cfa61ef1af32f2e6c4a8847b769bed4cdf7b0ca408dc9519c37dfc816556928e02a2fcd7d38f9c7cdecdf27789902d27220acda58aae65ea5d9c1d51578c59afa4a72f7aa449055779b87075344186624fb5a669245a4566d5e10c71de6cd967d7120a51d5e6c29672a945999c76f01f1e27a024ecf254a02d34d5fbb025cdbd13f03274bc3ad8e63791094d7a8f6b9c572e01a8e8db852063a717733d79bd647d3d36ff47f2ac8d52d8c4797c463244fc7ecd54c8779f9dceb8393b7b68d5d90bd8206128d6bc14d6e88cef2a5f3eeae13601d9184764436c1fab1c4664a1f500ab15f93bfce5ee080c190f1dc74323691e0d60ac3f626665e9385ccb6d3dc6d1f81d6798ddc94aa30a428012db272e99b57be12ec0bf47ba51873012f179e01a9c9323b57bddbc5bf525c0a556834f28828cef79a8dc321cb5dce7737d98a6f1bc7cc9942dff0943cdaaef11fd46cb1c7e06d1b79bf833b6c83bbda49a9bebc8b243c0f1af7d41e9912689798306f1b4ee4c9d779e636d6874df613e7753ab86b896701bbc78b8d01aa07d73ec9ac9eb2b4d515dbd4b89d1384d0285a13597faa7983b9381b74814f184e8e2bab4ced782561131bad99deeac257b44b10d0700379c5577554e441df1f3e5e08b71fd0e0c5cefc553dd4e4d846ba0a09583108503abee9ef81ea4e1d261d2eca8289cce64b4740474039dec465639274305b79d1ae6208e06ef11331baaa8707d3bb0ac66cfc5e51081f4f6dbbf47a8206b64b9eeb10053a522a5c17bcfadec6cf6ab679f6ef97eb04db67587e1d4e1a338509f5725aed76be856b3c0ef7bff11f1061b6aced5804276f921da50c062bb4a638b6c295fff8eabc1aaa66fd1011ec1619b641cd734373c9affa1b1f7e09e53f8330d36f80a62b8be7c4aa9eca5f7d55e9e55f6bacf09ee4c7b85ecf5999d2281b50889604c6a97974f038a4cf49d7368455e2cf559eeb61a1861c5a943242eb3b03c40a44f1e81d978cb09e89e24082beaeece518e60c91d259b63ca3f310893e9a34bb4c1aa9c320d6221cd77412fb9cadd91764f883669a4110070be532890b1ff7a200fa7b28a4c1664689a7e0e80b3c1efd6065905a4e1cb7a0e46cde62e53b8e8801f1327e5f204b55e77b2d57a5411f814a25fa3fd7fa4a2abe873a73dffa8bb6aa7c1ac34d228adcb87a84b88adef849216ac981ce7a504807e62218a5e179544c7b221c318d216e4b26a2508857fcc8badf74a0b37cd427c0dd030ac866ba149e17c65cdd6aa9b28f2406d377d83d317da5297b70349ba892b3cf50820ddabbe541a145e03e92ba3da8cebd0173013065449e131e627295e3ba35e8323395d9ca9beab08c00e072bbbf2d352b978bc165e0ea34549f65285ca4ef90162dc933053120617fcfa563c6e2a93cdf02b217299370ed5c70ac01782115c4486adba2f5d07148d8461aaf76e385945efb3a2dc8f553bc7c8a4df781cbeff85eaae0ae2a901a3658dd8030905d00e950c368a8a7c231cfe56abc8dc5c93783ab8d40a080178221ea1797ecde4efd136062fd3e4e419a448c8a490fdb2925ee843860d7402f341a06cff73e27b1419efde3c77dade2ff2515a07fcdc255412b28c532693931f7e3e9eac22aa0598a6ca2054744be1159ceb97b458abb9f56e3fd8a9d12dbcf5fb8c8cde7b7fa1c1245760904e600c13cc2962018d679a10f247eec3eff3880889062298d96e599ac48c3b0af5617537e817c4104500d50217777751cf5437c694053cb6461696e60836ba279a58f11cfb33dda4c83743dc0721754ab196c8dd816925265483dd58ed6f8983047a3f92bbd91518a3bb11684d1dff26753fb2a8187ceec4c6de170e78424947842093283c7131184dda80d05308ea9ca0d40967a4b899b2c6ab328db731ef848ed70896b198567bf6097a5daabd42f7442cf53593d0c1549535714e86b9acf816372756fa6ddeb7d28ce83d3fe1ea53b5947852d2cd48042a2257e7009c36433a5f7aa07ef28d6bf086d3dbfa9bf1234f84e85d86d8b324edf5b0c21a26e050063433de61ace739df17db5a06dd6ace81688197b9e857973345f4d70f8793520f3eea6965cc04f5d32bd3aed1fd0ff54d9bd3ffdb6d786c1737bb659b3ee59499348eb9f30155b09ee4ab54c2824fca5e704e2455071e024ebd7ea6cdcf5c40a06d2d0a97096b0ceda99ec94e68ca82108d4f2893c80f7a0fa3e29480b5eec445abad5b937ebcd544c62321401c4edf09ff0a8ba00359ca08fd7ac47b2cb096b04c24624509160d8ae309c39b302bcf63aa9f7e89a6cd70a09a7c002ab08d88a97be6e71440e11e5e56a93ee0048c899b257b20d8337682570abeb045415e5077a1bbf2001a09b821696e7448eaa848b8a35f5aa32be0b7ac6918ac17f209e7d69d1f85dff56848a3826d7e97cb264b57d30ae35151c6771c7a7df5e60d64b82ec3a92baff5cc1126719dca65437702cd9602f4e3a7bb3fd508541fede04467fd38eebd881d9a74251ddcd947c0d85638cd4a78f478a138ff598ae58c9bed1bb345ec41bd01f65a16e3424a0c9045d88f582a2e4280cda613a8144679ec6367de83d215ba641a8c81d45fbdd9765c7bcb745a982a61665aed6b724171d5cea61a71b0239f03a08c2bd87ec57ad404febc10a42c493e5e78be1d630b2d6bd5f427b69b8b8eca3ca269fb5a2ef0ee01ace01a5f9d57c875805e96cfd16e1aa1fa430e553b1c308834577c1f95d7870d726c3c981bb54640b09030413fcbbd9210226f1e8e6784a1eb77c647e30fcba0758b997e77327d15d84ea3f3fd604db156084da701abb4211922d6972accca897feeefb6b72ffc66ede79ee1120a6d50468aaa50fc1d801f53359fd2d7dfb374bab1539a76a4220b852badefe316f832462774b75403ec6d58540b71cb4c0bcaf94654e9f6bff0e034843b625bca2b7e051cb8fa5fe2d277c6d20aba0be05e32c7febca6386e3ff5dad3819557ad2fd64f142e6ed29334aab9a2c3dd4be4aca502309736295511e764749f8a072ab76c9bb1b3a47fd84e5170d3a0417b593ad359c08290cc6ecfa11c2bd5ac89cc0d0dc43d108c34a267b067189022b3929b011abefd6e7d261cc2a963f78884111aae0126bdbc566de84ff4ecf04dbb7404cce64256ebee5ac078df2dae2512d0ecd7b5d1c74af168f56142bcf9bf73a9c6c6f44e0bb9adafe5abc4c63e63e1237ff3ebad096c2857be7fd3d767b3cc28dc70ca40baf64fe591739edd582cc63dd24edbcd69b161027d68e540307dc342c8bae4d1b41aa50982215890f2e6d12d5082cf876eea36b734f02c0a9cedeea330c43f8b0e1a2212d2889cff489910c69c4e4556a02e20a821693d3fbce1c50126f2ecf5842a0842e286625fdfafef47a6ba258dbec3e336f765b64967a23b061259c696c2f0a2eb15a3728564404cdbb967ec357e9fe1849d8ecee033c1387b9f1867f7ca618cbda27102adce29103096defb6b976c03e813b303ad417c7700c1c41ca11f1fc108490a5d5d711c889d27d9d3a234198462aac2e8f7aafb8f49adfce53d5635a8599833901f3d5b542bae337e82296763b2bbd9a900437ba65742b8fc7d9a5e9d84486527888c1e6d93004366414bccada404d6984fa8e3c8d5a62cdfc4873707dff1632f14b46d0857b137175976ea72c83da79f44232d5c149c9e8fb3c080b52532afbe177227a88e122c5c05794799954b064ae6f665360b89e2c16ae475bdaa9a1d819101cb480beb31aedc1829e09ce62ecb888c6f85b1866c07a3098b95d52bae27c6070355391302d3f5f27ca83c576e5b602217dab036a8b5a63c4557bd3b39446712320752f96a7df2e8554a7667bf41976ab7eeca90fc336c5048cf9f8393b5b93990e7fb59d72d3e7a840a48db0e715f8a7574e1c081e0f7b0eeaef22bba77aaad4378326ef0edb9f9c76a127dd4cafa1b28a9fe37b320a48d6664bf0a26201f2d533b670838ba09e417d979c20fa57242c644fc4590e0e92ea69c04ab49968276c09624d315f75292ba03bcbde40b5586a01b6ebe49d4670bc512041abca8b280f03608daca2d579ef61c6e7caf1bd49210cb0fd703812d8ddd95547d30fcb3364b2c4f933e3f08a547d7bedd43dbc85523ca4f8a4c5f60e630d9fc12660d63ba79acae812806933df8ee0d3f09e61dd9b9e008b085480c490a5497d531ec68ccb26c061d2900602a86add11e14a8758948202ce7f04c5544f018d86625052eec2dfc4c969954a742c85fcf54dae445c7af97467ce1676ce46e9a260b995e98edbc57d1a05722746430f9617d0e17a6b286c442afb79e7c89dd4838aca0381150a388a7bf6f6a667150527be974f9a9c0d0d2e81964f9774831f8c467a9ce1db07418d6d6c6e914c66550b92a85927ba2e3105aca7acb634d27c0b8f3b965c62b87deb5b43a3a1ad1a10e02207e7182857d3b6c0ba428f59fe460935519851979d8e37215df0f4dbff504a2f1d4dcc9130330d0aa9b3e1df96680daf33d932989b1b1701e848935d3aa15b98093a6b2550e9bbf5773b590fcf18b792dd2a7808ec164284d6a59c559c660565f7b660ae45f428a52536db2a21be6fa1c1d8bf3f0b90770ca85e567a4966e89508de78c20eb75531710cdb10fefa7608c90a5b20ff67feba50c4d0daac2220cbab1708c07818590c877272f13e3c025cd952f107786952b53a2f231215447c8087b72d08ad2e6e6c6140075065f6ea6559384829a1ccb1990c187f1e58fa761917ae8d13e3deb02841ae3f6e3be4ca9dae00d7771b4cf427031036aac01f969d2375cbf46f96eda96f7c41ee88c3f666418e4bdd12460f64b85dda49440382e5f519890380ab97813602a4e1ad065152fe28224603c77a5579f614674e166a6202f43bad190ef4840e74a0c5c26a8f1188f2aa4b7370103e306979e865a2a70c053b749f1faf5235790e6ff1bdfdbef55599c4882bc062446a7ebf26732cfc6ae9724b93b61c9d7c12f78c8e81896197ca97cda04f5c4b3d7ee4e8b2d7b307a97e740865ff0937488baabd1f6137e57273aa0dde35edcee951effbddcf36a630102bc7268a6d110085cb2ad3f98f1bed6b7ef3cffeb50349f3a17a698404636137748e67bfce7986ae70c545af813dea4b14f1f27426c73b4024fad3840fe92b23cea662aae13be262808c8e91762b8183ac1989148fff9b18f104c770b2e1615d2a1276c2e70412c760b2eb4cd4bacb61c755c09d7f31dadcd7a422a7dae4f8400bb6d4906b346f1018e707d9ebd02ad94f29edb9acf870df9bb398324e7ab3e074e29f962eebf4cb9c26c796215e203693f771af6accc75937645512db267a2c1a6d71ce88fdde190bc0f7450e3ac9cec73ee2140323b7451619849bd4b651899089f601b8b0e040d56f6bf2c8744188f328eb38eb88b528f152cb4d8a72753939e54b2fb13225ff6576f086a61a508c255ee6e09af70245e474ef458e89c4c6edaa15b64ff1ac24612a6d41235e0776250f1c3bcd0e0dd552a895c2e6106559c731a5bdd711d35b64f788348da1e8d628cc54bccf1084cdba25caa92df854a60d6ffa2201b4e4cee62682708951e742ec8475b739dfa34bef071d6414386a57b4da175c3eb6baa2b642a41fbc7e03b86f72d746cca9787d2d39710c82273386a2477420cdac0c4c772ed49e2bcf2088b1c85cda9205bb50d4ee24a2ddfad5f4056486eaba7771353c399e26d836264534d65ef5261acee1c129bfcbca79e2982de57f043edbfece8a852117fdadad184643aa81db66b9163afeae0c4ba38b26f5d19b6d552741441e03f1549cd12b6f7250118e9fa50d44e25d5b397e01cd23e3787c4ce2fb1125e7bdd82aab121ef28b1573523b047ae0f2da11d70a2553c296af8da5c8ee311fa814aa79af4572a1744143f74c1f987725d20ecd7b4b7d2b98c94c24aa7f8d9935df231588ae653396cab534cd43344ccd55d376b82e8f8a81875a411f156c86dbdfc068a8e061fdfe1b055ed55f441611f5e384fa101e4264697f9ef2092a345670bbc5c9effd0a11414a5e9beff90611323f4385d0d7306d848c96060e25446d7d81bfcbe8fd4f5c7f84eaec2e4053658ad0de00000000000000000000000008121a222732383f"
+  }
 ]

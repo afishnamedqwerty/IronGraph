@@ -82,15 +82,170 @@ enum Commands {
         /// Optional OpenSSF Model Signing (OMS) v1.0 JSON bundle for `safetensors`-only + OCI digest check.
         #[arg(long)]
         oms_bundle: Option<PathBuf>,
-        /// Optional 64-hex Ed25519 publisher verification key for `--oms-bundle`.
+        /// Optional 5,184-hex ML-DSA-87 publisher verification key for `--oms-bundle`.
         #[arg(long)]
         oms_pub_key_hex: Option<String>,
+    },
+    /// NIST FIPS 204 ML-DSA-87 keygen, signing, and verification utility (CNSA 2.0).
+    Pqc {
+        #[command(subcommand)]
+        action: PqcAction,
     },
     /// Run v2.1 5,000-World Deterministic Behavioral Equivalence CI check for container image patches (§3.6).
     EquivalenceCi {
         #[arg(long, default_value_t = 5000)]
         worlds: usize,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum PqcAction {
+    /// Generate a new ML-DSA-87 keypair (PEM private + public files) using OS CSPRNG.
+    Keygen {
+        #[arg(long)]
+        priv_out: PathBuf,
+        #[arg(long)]
+        pub_out: PathBuf,
+        /// Print lowercase hex public key (5,184 chars) to stdout.
+        #[arg(long)]
+        pub_hex: bool,
+    },
+    /// Extract the ML-DSA-87 public key from a private key (PEM or raw FIPS 204 bytes).
+    Pubout {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        hex: bool,
+    },
+    /// Sign a file (or stdin when `--in -`) with an ML-DSA-87 private key.
+    Sign {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long = "in")]
+        input: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        hex: bool,
+    },
+    /// Verify an ML-DSA-87 signature against a public key (PEM, raw bytes, or hex).
+    Verify {
+        #[arg(long)]
+        r#pub: Option<PathBuf>,
+        #[arg(long)]
+        pub_hex: Option<String>,
+        #[arg(long = "in")]
+        input: PathBuf,
+        #[arg(long)]
+        sig: PathBuf,
+    },
+}
+
+fn run_pqc(action: PqcAction) -> anyhow::Result<()> {
+    use irongraph_wire::{MlDsa87KeyPair, MlDsa87PublicKey};
+    use std::io::{Read, Write};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    match action {
+        PqcAction::Keygen {
+            priv_out,
+            pub_out,
+            pub_hex,
+        } => {
+            anyhow::ensure!(
+                !priv_out.exists() && !pub_out.exists(),
+                "refusing to overwrite existing ML-DSA-87 key files"
+            );
+            let kp = MlDsa87KeyPair::generate()?;
+            if let Some(parent) = priv_out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            if let Some(parent) = pub_out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(&priv_out, kp.to_pem())?;
+            #[cfg(unix)]
+            std::fs::set_permissions(&priv_out, std::fs::Permissions::from_mode(0o600))?;
+            std::fs::write(&pub_out, kp.public_key_pem())?;
+            #[cfg(unix)]
+            std::fs::set_permissions(&pub_out, std::fs::Permissions::from_mode(0o644))?;
+            if pub_hex {
+                println!("{}", kp.public_key().to_hex());
+            }
+        }
+        PqcAction::Pubout { key, out, hex } => {
+            let kp = MlDsa87KeyPair::from_bytes(&std::fs::read(&key)?)?;
+            let rendered = if hex {
+                format!("{}\n", kp.public_key().to_hex())
+            } else {
+                kp.public_key_pem()
+            };
+            if let Some(path) = out {
+                std::fs::write(path, rendered)?;
+            } else {
+                print!("{rendered}");
+            }
+        }
+        PqcAction::Sign {
+            key,
+            input,
+            out,
+            hex,
+        } => {
+            let kp = MlDsa87KeyPair::from_bytes(&std::fs::read(&key)?)?;
+            let data = if input.as_os_str() == "-" {
+                let mut buf = Vec::new();
+                std::io::stdin().read_to_end(&mut buf)?;
+                buf
+            } else {
+                std::fs::read(&input)?
+            };
+            let sig = kp.sign(&data)?;
+            if let Some(path) = out {
+                if hex {
+                    std::fs::write(path, hex::encode(&sig))?;
+                } else {
+                    std::fs::write(path, &sig)?;
+                }
+            } else if hex {
+                println!("{}", hex::encode(&sig));
+            } else {
+                std::io::stdout().write_all(&sig)?;
+            }
+        }
+        PqcAction::Verify {
+            r#pub,
+            pub_hex,
+            input,
+            sig,
+        } => {
+            let pk = match (r#pub, pub_hex) {
+                (Some(path), None) => {
+                    MlDsa87PublicKey::from_pem_or_hex_or_bytes(&std::fs::read(path)?)?
+                }
+                (None, Some(hex_str)) => MlDsa87PublicKey::from_hex(&hex_str)?,
+                _ => anyhow::bail!("specify exactly one of --pub or --pub-hex"),
+            };
+            let data = std::fs::read(&input)?;
+            let raw_sig = std::fs::read(&sig)?;
+            let sig_bytes = if raw_sig.len() == irongraph_wire::ML_DSA_87_SIG_LEN {
+                raw_sig
+            } else if let Ok(txt) = std::str::from_utf8(&raw_sig) {
+                hex::decode(txt.trim())?
+            } else {
+                raw_sig
+            };
+            pk.verify(&data, &sig_bytes)?;
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -104,6 +259,9 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    if let Commands::Pqc { action } = cli.command {
+        return run_pqc(action);
+    }
     let contracts = ContractBundle::load_from_dir(&cli.contracts_dir)?;
 
     match cli.command {
@@ -158,15 +316,17 @@ async fn main() -> anyhow::Result<()> {
                 let pub_hex = oms_pub_key_hex.ok_or_else(|| {
                     anyhow::anyhow!("--oms-pub-key-hex is required when --oms-bundle is provided")
                 })?;
-                let pub_bytes: [u8; 32] = hex::decode(pub_hex)?
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("invalid 32-byte OMS Ed25519 public key hex"))?;
+                let pub_key =
+                    irongraph_wire::MlDsa87PublicKey::from_hex(&pub_hex).map_err(|_| {
+                        anyhow::anyhow!("invalid 2,592-byte OMS ML-DSA-87 public key hex")
+                    })?;
                 let bundle: irongraph_server::hybrid::OmsModelSupplyChainBundle =
                     serde_json::from_slice(&std::fs::read(bundle_path)?)?;
-                irongraph_server::hybrid::verify_oms_model_supply_chain(&bundle, &pub_bytes)?;
+                irongraph_server::hybrid::verify_oms_model_supply_chain(&bundle, &pub_key)?;
             }
             println!("{}", serde_json::to_string_pretty(&decision)?);
         }
+        Commands::Pqc { .. } => unreachable!(),
         Commands::EquivalenceCi { worlds } => {
             let report = run_behavioral_equivalence_ci(&contracts, worlds);
             println!("{}", serde_json::to_string_pretty(&report)?);

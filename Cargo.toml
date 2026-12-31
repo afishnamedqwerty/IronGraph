@@ -24,6 +24,7 @@ license = "Apache-2.0"
 authors = ["IronGraph Engineering"]
 
 [workspace.dependencies]
+fips204 = "0.4"
 ring = "0.17"
 anyhow = "1.0.100"
 axum = { version = "0.7.9", default-features = false, features = ["http1", "tokio", "matched-path", "original-uri", "query", "tower-log", "tracing"] }

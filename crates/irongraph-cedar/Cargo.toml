@@ -23,4 +23,5 @@ cedar-policy = { version = "=4.16.0", default-features = false }
 [dev-dependencies]
 irongraph-esr.workspace = true
 irongraph-lineage.workspace = true
+irongraph-wire = { path = "../irongraph-wire" }
 ring.workspace = true

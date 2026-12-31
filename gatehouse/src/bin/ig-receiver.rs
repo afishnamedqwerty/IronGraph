@@ -3,7 +3,6 @@
 //! Only the proof or signed suspension comes from stdin.
 use anyhow::{ensure, Context, Result};
 use gatehouse::*;
-use ring::signature::Ed25519KeyPair;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -23,7 +22,7 @@ struct Config {
     #[serde(default)]
     signed_policy: Option<Signed<Policy>>,
     #[serde(default)]
-    policy_authority: Option<Key>,
+    policy_authority: Option<PubKey>,
     published_at: i64,
     ledger: PathBuf,
     signing_key: PathBuf,
@@ -34,7 +33,7 @@ struct Config {
     target: String,
     downstream: String,
     context: String,
-    sender: Key,
+    sender: PubKey,
     revision: u64,
 }
 
@@ -61,8 +60,8 @@ fn main() -> Result<()> {
     );
     let mut receiver = Receiver::open(&c.ledger)?;
     let mut body = vec![];
-    io::stdin().take(65537).read_to_end(&mut body)?;
-    ensure!(body.len() <= 65536, "input too large");
+    io::stdin().take(262145).read_to_end(&mut body)?;
+    ensure!(body.len() <= 262144, "input too large");
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
     ensure!(
         c.published_at >= 0
@@ -83,19 +82,21 @@ fn main() -> Result<()> {
     }
     match args[1].as_str() {
         "contain" => {
-            let [(a, x), (b, y)]: [(Key, Signed<Containment>); 2] = serde_json::from_slice(&body)?;
+            let [(a, x), (b, y)]: [(PubKey, Signed<Containment>); 2] =
+                serde_json::from_slice(&body)?;
             receiver.contain(&c.policy, [(&a, &x), (&b, &y)], now)?;
             println!("Suspension recorded")
         }
         "recover" => {
-            let [(a, x), (b, y)]: [(Key, Signed<Containment>); 2] = serde_json::from_slice(&body)?;
+            let [(a, x), (b, y)]: [(PubKey, Signed<Containment>); 2] =
+                serde_json::from_slice(&body)?;
             receiver.recover(&c.policy, [(&a, &x), (&b, &y)], now)?;
             println!("Recovery recorded")
         }
         "read" => {
             let proof: Proof = serde_json::from_slice(&body)?;
-            let key = Ed25519KeyPair::from_pkcs8_maybe_unchecked(&fs::read(c.signing_key)?)
-                .map_err(|_| anyhow::anyhow!("invalid resource key"))?;
+            let key = MlDsa87KeyPair::from_bytes(&fs::read(c.signing_key)?)
+                .map_err(|_| anyhow::anyhow!("invalid resource ML-DSA-87 key"))?;
             let actual = Invocation {
                 authenticated_sender: c.sender,
                 downstream: &c.downstream,

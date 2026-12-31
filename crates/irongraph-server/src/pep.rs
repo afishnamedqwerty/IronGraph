@@ -1,7 +1,7 @@
 //! Live Executable Gatehouse v2 Inline PEP & M1 HSM Egress Broker Network Service (`ig-gatehouse-pep`).
 //!
 //! Bridges Envoy `ext_authz` / OpenID AuthZEN 1.0 requests directly into:
-//! - Layer 1: `verify_layer1_encapsulation` (SPIRE SVID `C2` or MDM/TPM `ES256`/`EdDSA` DPoP `C3`)
+//! - Layer 1: `verify_layer1_encapsulation` (SPIRE SVID `C2` or MDM/TPM `ML-DSA-87`/`ES256` DPoP `C3`)
 //! - Layer 2: CaMeL `SignedProvenance` + hardened deterministic declassifiers
 //! - Layer 3: 4-way monotonic acyclic human-rooted `Txn-Token` + pinned COAZ-MCP + live
 //!   `POST /v3/gatehouse/delta` Graph-Delta check + official 8-invariant `FrontierEnsemblePdp`
@@ -27,11 +27,11 @@ use gatehouse::{
     verify_human_ai_env_access, verify_layer1_encapsulation, AuthZenDecision, AuthZenRequest,
     CoazMetaDescriptor, DepthSimplexSessionRatchet, ExternalCasNonceLedger, GatewayReplica,
     GatewayVerdict, GraphDeltaOracle, HumanProtectedEnvAccessRequest, Key, Layer1Attestation,
-    M1BrokerRequest, M3CallContext, PinnedToolManifest, SharedAtomicCasStore, SignedIdJagAssertion,
-    SignedProvenance, SignedTxnToken, SsfSuspensionEvent,
+    M1BrokerRequest, M3CallContext, MlDsa87KeyPair, PinnedToolManifest, PubKey,
+    SharedAtomicCasStore, SignedIdJagAssertion, SignedProvenance, SignedTxnToken,
+    SsfSuspensionEvent,
 };
 use irongraph_cedar::hybrid::FrontierEnsemblePdp;
-use ring::signature::Ed25519KeyPair;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -45,14 +45,14 @@ pub struct PepConfig {
     pub replica_id: String,
     pub tenant: String,
     pub trust_domain: String,
-    pub issuer_pub_key: Key,
-    pub orchestrator_pub_key: Key,
-    pub idp_pub_key: Key,
+    pub issuer_pub_key: PubKey,
+    pub orchestrator_pub_key: PubKey,
+    pub idp_pub_key: PubKey,
     pub idp_issuer_uri: String,
     pub resource_as_aud: String,
-    pub caep_authority_pub_key: Key,
-    pub enclave_pub_key: Key,
-    pub graph_pub_key: Key,
+    pub caep_authority_pub_key: PubKey,
+    pub enclave_pub_key: PubKey,
+    pub graph_pub_key: PubKey,
     pub pinned_tools: BTreeMap<String, PinnedToolManifest>,
     #[serde(default)]
     pub forbidden_param_values: BTreeMap<String, BTreeSet<String>>,
@@ -66,9 +66,9 @@ pub struct PepConfig {
     pub usage_ingress_url: Option<String>,
     #[serde(default)]
     pub usage_ingress_bearer: Option<String>,
-    /// Optional independent Ed25519 PKCS#8 bytes for Path D M1 HSM Egress Broker & Resource AS.
-    #[serde(default)]
-    pub m1_broker_pkcs8: Option<Vec<u8>>,
+    /// Optional independent ML-DSA-87 private key bytes (raw FIPS 204 or PEM) for Path D M1 HSM Egress Broker & Resource AS.
+    #[serde(default, alias = "m1_broker_pkcs8")]
+    pub m1_broker_secret_key: Option<Vec<u8>>,
 }
 
 #[derive(Clone)]
@@ -198,7 +198,7 @@ async fn evaluate_ext_authz(State(state): State<PepState>, body: axum::body::Byt
         Err(_) => return opaque_deny("TOKEN_SERIALIZATION_ERROR"),
     };
 
-    // 1. Layer 1 Verification: SPIRE SVID (C2) or On-Device TPM/SE ES256/EdDSA + RFC 9449 DPoP (C3)
+    // 1. Layer 1 Verification: SPIRE SVID (C2) or On-Device TPM/SE ML-DSA-87/ES256 + RFC 9449 DPoP (C3)
     let l1 = {
         let mut ledger = match state.nonce_ledger.lock() {
             Ok(g) => g,
@@ -345,10 +345,10 @@ async fn id_jag_exchange_handler(
         Ok(v) => v,
         Err(err) => return opaque_deny(&format!("MALFORMED_ID_JAG_REQUEST:{err}")),
     };
-    let Some(pkcs8) = &state.config.m1_broker_pkcs8 else {
+    let Some(sk_bytes) = &state.config.m1_broker_secret_key else {
         return opaque_deny("RESOURCE_AS_SIGNER_UNCONFIGURED");
     };
-    let resource_as_key = match Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8) {
+    let resource_as_key = match MlDsa87KeyPair::from_bytes(sk_bytes) {
         Ok(k) => k,
         Err(_) => return opaque_deny("INVALID_RESOURCE_AS_KEY"),
     };
@@ -410,7 +410,7 @@ pub struct M1EgressApiRequest {
     pub operation: String,
     pub target_saas: String,
     pub agent_sent_static_secret: bool,
-    pub sender_key: Key,
+    pub sender_key: PubKey,
     pub decision: AuthZenDecision,
     pub succeeded: bool,
     #[serde(default)]
@@ -422,10 +422,10 @@ async fn m1_egress_handler(State(state): State<PepState>, body: axum::body::Byte
         Ok(v) => v,
         Err(err) => return opaque_deny(&format!("MALFORMED_M1_REQUEST:{err}")),
     };
-    let Some(pkcs8) = &state.config.m1_broker_pkcs8 else {
+    let Some(sk_bytes) = &state.config.m1_broker_secret_key else {
         return opaque_deny("M1_HSM_KEY_UNCONFIGURED");
     };
-    let broker_key = match Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8) {
+    let broker_key = match MlDsa87KeyPair::from_bytes(sk_bytes) {
         Ok(k) => k,
         Err(_) => return opaque_deny("INVALID_M1_HSM_KEY"),
     };

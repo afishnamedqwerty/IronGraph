@@ -5,12 +5,12 @@
 //! - OpenID SSF/CAEP 1.0 Final Revocation Fan-Out (unconfirmed replica fails closed for Tier-0 tools only)
 //! - Decision-time Graph-Delta Check (new principal-sink pair -> StepUpRequired / Deny)
 //! - M1 Egress Proxy with short-lived credential injection (agent never holds SaaS secrets)
-use crate::Key;
+use crate::{Key, MlDsa87KeyPair, PubKey};
 use anyhow::{ensure, Result};
 use ring::rand::SystemRandom;
 use ring::signature::{
-    EcdsaKeyPair, Ed25519KeyPair, KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED,
-    ECDSA_P256_SHA256_FIXED_SIGNING, ED25519,
+    EcdsaKeyPair, KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED,
+    ECDSA_P256_SHA256_FIXED_SIGNING,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -85,6 +85,7 @@ impl TxnToken {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SignedTxnToken {
     pub token: TxnToken,
+    #[serde(with = "irongraph_wire::serde_sig_bytes")]
     pub signature: Vec<u8>,
 }
 
@@ -107,7 +108,7 @@ impl SignedTxnToken {
         jti: Key,
         now: i64,
         ttl_s: i64,
-        issuer: &Ed25519KeyPair,
+        issuer: &MlDsa87KeyPair,
     ) -> Result<Self> {
         ensure!(
             !tenant.is_empty()
@@ -151,7 +152,7 @@ impl SignedTxnToken {
             rctx_classification_ceiling: None,
         };
         let bytes = serde_json::to_vec(&("gatehouse.txn_token.v2", &token))?;
-        let signature = issuer.sign(&bytes).as_ref().to_vec();
+        let signature = issuer.sign(&bytes)?;
         Ok(Self { token, signature })
     }
 
@@ -173,7 +174,7 @@ impl SignedTxnToken {
         jti: Key,
         now: i64,
         ttl_s: i64,
-        issuer: &Ed25519KeyPair,
+        issuer: &MlDsa87KeyPair,
     ) -> Result<Self> {
         ensure!(
             !sub_agent_id.is_empty() && !aud.is_empty() && ttl_s > 0 && ttl_s <= 60,
@@ -249,7 +250,7 @@ impl SignedTxnToken {
                 .or_else(|| parent.rctx_classification_ceiling.clone()),
         };
         let bytes = serde_json::to_vec(&("gatehouse.txn_token.v2", &token))?;
-        let signature = issuer.sign(&bytes).as_ref().to_vec();
+        let signature = issuer.sign(&bytes)?;
         Ok(Self { token, signature })
     }
 
@@ -259,7 +260,7 @@ impl SignedTxnToken {
         expected_aud: &str,
         expected_args: &[u8],
         now: i64,
-        issuer_key: &Key,
+        issuer_key: &PubKey,
     ) -> Result<()> {
         ensure!(
             self.token.draft_version == TXN_TOKEN_DRAFT,
@@ -279,7 +280,7 @@ impl SignedTxnToken {
             "transaction token argument digest mismatch"
         );
         let bytes = serde_json::to_vec(&("gatehouse.txn_token.v2", &self.token))?;
-        UnparsedPublicKey::new(&ED25519, issuer_key)
+        issuer_key
             .verify(&bytes, &self.signature)
             .map_err(|_| anyhow::anyhow!("invalid transaction token signature"))
     }
@@ -334,6 +335,7 @@ pub struct SsfSuspensionEvent {
     pub epoch: i64,
     pub graph_revision: u64,
     pub issued_at: i64,
+    #[serde(with = "irongraph_wire::serde_sig_bytes")]
     pub signature: Vec<u8>,
 }
 
@@ -345,7 +347,7 @@ impl SsfSuspensionEvent {
         epoch: i64,
         graph_revision: u64,
         issued_at: i64,
-        key: &Ed25519KeyPair,
+        key: &MlDsa87KeyPair,
     ) -> Result<Self> {
         let payload = serde_json::to_vec(&(
             CAEP_SPEC,
@@ -356,7 +358,7 @@ impl SsfSuspensionEvent {
             graph_revision,
             issued_at,
         ))?;
-        let signature = key.sign(&payload).as_ref().to_vec();
+        let signature = key.sign(&payload)?;
         Ok(Self {
             spec: CAEP_SPEC.to_string(),
             tenant: tenant.to_string(),
@@ -369,7 +371,7 @@ impl SsfSuspensionEvent {
         })
     }
 
-    pub fn verify(&self, pub_key: &Key) -> Result<()> {
+    pub fn verify(&self, pub_key: &PubKey) -> Result<()> {
         ensure!(self.spec == CAEP_SPEC, "unsupported CAEP spec");
         let payload = serde_json::to_vec(&(
             CAEP_SPEC,
@@ -380,7 +382,7 @@ impl SsfSuspensionEvent {
             self.graph_revision,
             self.issued_at,
         ))?;
-        UnparsedPublicKey::new(&ED25519, pub_key)
+        pub_key
             .verify(&payload, &self.signature)
             .map_err(|_| anyhow::anyhow!("invalid SSF suspension signature"))
     }
@@ -418,7 +420,7 @@ impl GatewayReplica {
         forbidden_param_values: &BTreeMap<String, BTreeSet<String>>,
         raw_args: &[u8],
         now: i64,
-        issuer_key: &Key,
+        issuer_key: &PubKey,
         oracle: &dyn GraphDeltaOracle,
     ) -> AuthZenDecision {
         // Fix 4: if replica missed an SSF revocation ack, fail closed for Tier-0 tools ONLY.
@@ -514,7 +516,7 @@ pub struct FanoutResult {
 pub fn broadcast_revocation_fanout(
     replicas: &mut [GatewayReplica],
     event: &SsfSuspensionEvent,
-    authority_key: &Key,
+    authority_key: &PubKey,
 ) -> Result<FanoutResult> {
     event.verify(authority_key)?;
     let mut confirmed = Vec::new();
@@ -600,6 +602,7 @@ pub struct IdJagAssertion {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SignedIdJagAssertion {
     pub assertion: IdJagAssertion,
+    #[serde(with = "irongraph_wire::serde_sig_bytes")]
     pub signature: Vec<u8>,
 }
 
@@ -622,7 +625,7 @@ impl SignedIdJagAssertion {
         jti: Key,
         now: i64,
         ttl_s: i64,
-        idp_key: &Ed25519KeyPair,
+        idp_key: &MlDsa87KeyPair,
     ) -> Result<Self> {
         ensure!(
             !tenant.is_empty()
@@ -666,7 +669,7 @@ impl SignedIdJagAssertion {
             exp: now + ttl_s,
         };
         let bytes = serde_json::to_vec(&("gatehouse.id_jag.v1", &assertion))?;
-        let signature = idp_key.sign(&bytes).as_ref().to_vec();
+        let signature = idp_key.sign(&bytes)?;
         Ok(Self {
             assertion,
             signature,
@@ -679,7 +682,7 @@ impl SignedIdJagAssertion {
         expected_idp_iss: &str,
         expected_resource_as_aud: &str,
         now: i64,
-        idp_pub_key: &Key,
+        idp_pub_key: &PubKey,
     ) -> Result<()> {
         let a = &self.assertion;
         ensure!(
@@ -697,7 +700,7 @@ impl SignedIdJagAssertion {
             "ID-JAG expired or exceeds 300s ceiling"
         );
         let bytes = serde_json::to_vec(&("gatehouse.id_jag.v1", a))?;
-        UnparsedPublicKey::new(&ED25519, idp_pub_key)
+        idp_pub_key
             .verify(&bytes, &self.signature)
             .map_err(|_| anyhow::anyhow!("invalid IdP signature on ID-JAG assertion"))
     }
@@ -738,8 +741,8 @@ pub fn exchange_id_jag_rfc7523(
     is_tier0_target: bool,
     now: i64,
     ttl_s: i64,
-    idp_pub_key: &Key,
-    resource_as_key: &Ed25519KeyPair,
+    idp_pub_key: &PubKey,
+    resource_as_key: &MlDsa87KeyPair,
     oracle: &dyn GraphDeltaOracle,
 ) -> Result<IdJagExchangeOutcome> {
     if grant_type != RFC7523_JWT_BEARER_GRANT {
@@ -827,7 +830,7 @@ pub fn exchange_id_jag_rfc7523(
         &a.jti,
         &a.aud,
         now,
-        resource_as_key.public_key().as_ref(),
+        resource_as_key.public_key().as_bytes(),
     ))?);
     let token_id = format!(
         "jag-at-{}",
@@ -870,7 +873,7 @@ pub struct EgressInjectionResult {
 pub fn evaluate_m1_egress_injection(
     agent_sent_static_secret: bool,
     decision: &AuthZenDecision,
-    signer: &Ed25519KeyPair,
+    signer: &MlDsa87KeyPair,
     target_saas: &str,
     now: i64,
 ) -> Result<EgressInjectionResult> {
@@ -892,7 +895,7 @@ pub fn evaluate_m1_egress_injection(
         "m1.ephemeral",
         target_saas,
         now,
-        signer.public_key().as_ref(),
+        signer.public_key().as_bytes(),
     ))?;
     let digest = Sha256::digest(&material);
     let token_id = format!(
@@ -922,9 +925,9 @@ pub struct M1BrokerRequest<'a> {
     pub operation: &'a str,
     pub target_saas: &'a str,
     pub agent_sent_static_secret: bool,
-    pub issuer_key: &'a Key,
-    pub graph_key: &'a Key,
-    pub sender_key: &'a Key,
+    pub issuer_key: &'a PubKey,
+    pub graph_key: &'a PubKey,
+    pub sender_key: &'a PubKey,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -936,11 +939,11 @@ pub struct M1BrokerExecution {
 pub fn execute_m1_egress_broker(
     req: &M1BrokerRequest<'_>,
     decision: &AuthZenDecision,
-    broker_hsm_key: &Ed25519KeyPair,
+    broker_hsm_key: &MlDsa87KeyPair,
     succeeded: bool,
     now: i64,
 ) -> Result<M1BrokerExecution> {
-    let broker_pub = broker_hsm_key.public_key().as_ref();
+    let broker_pub = broker_hsm_key.public_key();
     ensure!(
         broker_pub != req.issuer_key && broker_pub != req.graph_key && broker_pub != req.sender_key,
         "M1 egress broker key must be cryptographically independent from issuer, graph, and sender"
@@ -1057,6 +1060,7 @@ pub struct ProvenanceLabel {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SignedProvenance {
     pub label: ProvenanceLabel,
+    #[serde(with = "irongraph_wire::serde_sig_bytes")]
     pub signature: Vec<u8>,
 }
 
@@ -1066,7 +1070,7 @@ impl SignedProvenance {
         tainted_fields: BTreeSet<String>,
         data_classification_ceiling: &str,
         issued_at: i64,
-        orchestrator_key: &Ed25519KeyPair,
+        orchestrator_key: &MlDsa87KeyPair,
     ) -> Result<Self> {
         let label = ProvenanceLabel {
             canonical_args_digest: Sha256::digest(raw_args).into(),
@@ -1076,7 +1080,7 @@ impl SignedProvenance {
             signer_spiffe_id: None,
         };
         let bytes = serde_json::to_vec(&("gatehouse.camel.provenance.v1", &label))?;
-        let signature = orchestrator_key.sign(&bytes).as_ref().to_vec();
+        let signature = orchestrator_key.sign(&bytes)?;
         Ok(Self { label, signature })
     }
 
@@ -1087,7 +1091,7 @@ impl SignedProvenance {
         data_classification_ceiling: &str,
         issued_at: i64,
         planner_spiffe_id: &str,
-        planner_key: &Ed25519KeyPair,
+        planner_key: &MlDsa87KeyPair,
     ) -> Result<Self> {
         ensure!(
             planner_spiffe_id.starts_with("spiffe://") && planner_spiffe_id.ends_with("-planner"),
@@ -1101,18 +1105,18 @@ impl SignedProvenance {
             signer_spiffe_id: Some(planner_spiffe_id.to_string()),
         };
         let bytes = serde_json::to_vec(&("gatehouse.camel.provenance.v1", &label))?;
-        let signature = planner_key.sign(&bytes).as_ref().to_vec();
+        let signature = planner_key.sign(&bytes)?;
         Ok(Self { label, signature })
     }
 
-    pub fn verify(&self, raw_args: &[u8], orchestrator_pub_key: &Key) -> Result<()> {
+    pub fn verify(&self, raw_args: &[u8], orchestrator_pub_key: &PubKey) -> Result<()> {
         let expected: Key = Sha256::digest(raw_args).into();
         ensure!(
             self.label.canonical_args_digest == expected,
             "provenance digest mismatch against canonical arguments"
         );
         let bytes = serde_json::to_vec(&("gatehouse.camel.provenance.v1", &self.label))?;
-        UnparsedPublicKey::new(&ED25519, orchestrator_pub_key)
+        orchestrator_pub_key
             .verify(&bytes, &self.signature)
             .map_err(|_| anyhow::anyhow!("invalid CaMeL provenance signature"))
     }
@@ -1122,7 +1126,7 @@ impl SignedProvenance {
     pub fn verify_planner_isolation(
         &self,
         raw_args: &[u8],
-        planner_pub_key: &Key,
+        planner_pub_key: &PubKey,
         expected_planner_spiffe_id: &str,
         executor_spiffe_id: &str,
     ) -> Result<()> {
@@ -1337,13 +1341,13 @@ pub struct M3CallContext<'a> {
     pub forbidden_param_values: &'a BTreeMap<String, BTreeSet<String>>,
     pub raw_args: &'a [u8],
     pub provenance: Option<&'a SignedProvenance>,
-    pub orchestrator_key: &'a Key,
+    pub orchestrator_key: &'a PubKey,
     pub human_approval_grant_verified: bool,
     /// Dedicated `Txn-Token` HTTP header transport check (never carried in `Authorization`).
     pub uses_dedicated_txn_header: bool,
     pub max_act_depth: usize,
     pub now: i64,
-    pub issuer_key: &'a Key,
+    pub issuer_key: &'a PubKey,
 }
 
 impl GatewayReplica {
@@ -1531,19 +1535,20 @@ pub struct DpopProof {
     pub jti: Key,
     /// SHA-256 hash of the bound access or transaction token (`ath`).
     pub ath: Key,
-    /// SHA-256 thumbprint of the non-exportable hardware Ed25519 public key (`jkt`).
+    /// SHA-256 thumbprint of the non-exportable hardware public key (`jkt`).
     pub jkt: Key,
 }
 
 fn default_dpop_alg() -> String {
-    "EdDSA".to_string()
+    "ML-DSA-87".to_string()
 }
 
-/// Hardware public key supporting both Ed25519 (`EdDSA`) and NIST P-256 (`ES256` — native to
-/// TPM 2.0 TCG PC Client Profile, Apple Secure Enclave, and Windows CNG).
+/// Hardware public key supporting NIST FIPS 204 ML-DSA-87 (`ML-DSA-87`, CNSA 2.0 default)
+/// and NIST P-256 (`ES256` — native to existing TPM 2.0 TCG PC Client Profile, Apple Secure
+/// Enclave, and Windows CNG silicon). Ed25519 is retired per NSA PQ replacement guidance.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum HardwarePublicKey {
-    Ed25519(Key),
+    MlDsa87(PubKey),
     /// Uncompressed 65-byte SEC1 P-256 point (`0x04 || X(32) || Y(32)`).
     Es256P256(Vec<u8>),
 }
@@ -1551,14 +1556,14 @@ pub enum HardwarePublicKey {
 impl HardwarePublicKey {
     pub fn alg_name(&self) -> &'static str {
         match self {
-            Self::Ed25519(_) => "EdDSA",
+            Self::MlDsa87(_) => "ML-DSA-87",
             Self::Es256P256(_) => "ES256",
         }
     }
 
     pub fn raw_bytes(&self) -> &[u8] {
         match self {
-            Self::Ed25519(k) => k,
+            Self::MlDsa87(k) => k.as_bytes(),
             Self::Es256P256(b) => b,
         }
     }
@@ -1567,19 +1572,16 @@ impl HardwarePublicKey {
         Sha256::digest(self.raw_bytes()).into()
     }
 
-    /// Canonical 32-byte sender identifier bound into Gatehouse `Authority` / `Task` (`sender`).
+    /// Canonical 32-byte sender thumbprint bound into Layer 1 device attestations.
     pub fn sender_id(&self) -> Key {
-        match self {
-            Self::Ed25519(k) => *k,
-            Self::Es256P256(_) => self.thumbprint_jkt(),
-        }
+        self.thumbprint_jkt()
     }
 
     pub fn verify_signature(&self, msg: &[u8], sig: &[u8]) -> Result<()> {
         match self {
-            Self::Ed25519(k) => UnparsedPublicKey::new(&ED25519, k)
+            Self::MlDsa87(k) => k
                 .verify(msg, sig)
-                .map_err(|_| anyhow::anyhow!("invalid Ed25519 hardware DPoP signature")),
+                .map_err(|_| anyhow::anyhow!("invalid ML-DSA-87 hardware DPoP signature")),
             Self::Es256P256(b) => {
                 ensure!(
                     b.len() == 65 && b[0] == 0x04,
@@ -1598,17 +1600,19 @@ pub struct SignedDpopProof {
     pub proof: DpopProof,
     #[serde(default = "default_dpop_alg")]
     pub alg: String,
+    #[serde(with = "irongraph_wire::serde_sig_bytes")]
     pub signature: Vec<u8>,
 }
 
 impl SignedDpopProof {
+    /// Sign an RFC 9449 DPoP proof using NIST FIPS 204 ML-DSA-87 (`alg: "ML-DSA-87"`).
     pub fn sign(
         htm: &str,
         htu: &str,
         bound_token_bytes: &[u8],
         jti: Key,
         now: i64,
-        hardware_key: &Ed25519KeyPair,
+        hardware_key: &MlDsa87KeyPair,
     ) -> Result<Self> {
         ensure!(
             !htm.trim().is_empty()
@@ -1617,7 +1621,7 @@ impl SignedDpopProof {
                 && jti != [0; 32],
             "invalid RFC 9449 DPoP proof parameters"
         );
-        let pub_bytes = hardware_key.public_key().as_ref();
+        let pub_bytes = hardware_key.public_key().as_bytes();
         let proof = DpopProof {
             spec: DPOP_SPEC.to_string(),
             typ: DPOP_TYP.to_string(),
@@ -1629,10 +1633,10 @@ impl SignedDpopProof {
             jkt: Sha256::digest(pub_bytes).into(),
         };
         let bytes = serde_json::to_vec(&("gatehouse.dpop.v1", &proof))?;
-        let signature = hardware_key.sign(&bytes).as_ref().to_vec();
+        let signature = hardware_key.sign(&bytes)?;
         Ok(Self {
             proof,
-            alg: "EdDSA".to_string(),
+            alg: "ML-DSA-87".to_string(),
             signature,
         })
     }
@@ -1688,14 +1692,14 @@ impl SignedDpopProof {
         expected_htu: &str,
         bound_token_bytes: &[u8],
         now: i64,
-        hardware_pub_key: &Key,
+        hardware_pub_key: &PubKey,
     ) -> Result<()> {
         self.verify_with_key(
             expected_htm,
             expected_htu,
             bound_token_bytes,
             now,
-            &HardwarePublicKey::Ed25519(*hardware_pub_key),
+            &HardwarePublicKey::MlDsa87(hardware_pub_key.clone()),
         )
     }
 
@@ -1761,8 +1765,11 @@ pub struct SpireSvidAttestation {
 pub struct DeviceTpmAttestation {
     pub device_uri: String,
     pub hardware_backend: String, // e.g. "TPM2.0", "APPLE_SECURE_ENCLAVE", "WINDOWS_TPM_CNG"
-    /// Ed25519 sender key (or SHA-256 thumbprint when `es256_public_key` is populated for TPM/SE P-256).
+    /// Canonical 32-byte SHA-256 thumbprint (`jkt`) of the bound ML-DSA-87 or ES256 hardware key.
     pub hardware_sender_key: Key,
+    /// Optional 2,592-byte NIST FIPS 204 ML-DSA-87 hardware public key (CNSA 2.0 default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ml_dsa_87_public_key: Option<PubKey>,
     /// Optional uncompressed 65-byte SEC1 P-256 public key for native TPM 2.0 / Apple Secure Enclave (`ES256`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub es256_public_key: Option<Vec<u8>>,
@@ -1876,8 +1883,16 @@ pub fn verify_layer1_encapsulation(
                 d.cert_issued_at <= now && now < d.cert_expires_at,
                 "L1_VIOLATION: device hardware certificate expired or not yet valid"
             );
-            let hw_key = match &d.es256_public_key {
-                Some(p256) => {
+            let hw_key = match (&d.ml_dsa_87_public_key, &d.es256_public_key) {
+                (Some(pq), None) => {
+                    let key = HardwarePublicKey::MlDsa87(pq.clone());
+                    ensure!(
+                        d.hardware_sender_key == key.sender_id(),
+                        "L1_VIOLATION: ML-DSA-87 hardware_sender_key must equal key SHA-256 thumbprint"
+                    );
+                    key
+                }
+                (None, Some(p256)) => {
                     let key = HardwarePublicKey::Es256P256(p256.clone());
                     ensure!(
                         d.hardware_sender_key == key.sender_id(),
@@ -1885,7 +1900,9 @@ pub fn verify_layer1_encapsulation(
                     );
                     key
                 }
-                None => HardwarePublicKey::Ed25519(d.hardware_sender_key),
+                _ => anyhow::bail!(
+                    "L1_VIOLATION: device attestation must provide exactly one of ml_dsa_87_public_key or es256_public_key"
+                ),
             };
             d.dpop_proof.verify_with_key(
                 expected_htm,
@@ -1973,7 +1990,7 @@ pub struct VerifiedHumanHvaAccess {
 pub type VerifiedHumanAiEnvAccess = VerifiedHumanHvaAccess;
 
 /// v5.1 Revision I §1.2: Enforce Track B `C3` hardware-bound sender-constrained auth (MDM + TPM 2.0 /
-/// Apple Secure Enclave `ES256`/`EdDSA` + per-request `RFC 9449` DPoP + linearizable CAS anti-replay)
+/// Apple Secure Enclave `ML-DSA-87`/`ES256` + per-request `RFC 9449` DPoP + linearizable CAS anti-replay)
 /// **AND** cloud-transcript-verified `"ENFORCED"` VPC Service Controls perimeter for human access to
 /// any `HighValueAsset(_)` environment across `["prod", "staging", "test_sandbox"]`.
 #[allow(clippy::too_many_arguments)]

@@ -200,7 +200,7 @@ pub struct Journal {
     trust: Trust,
     registry: Registry,
     /// Thread-safe in-memory cache of cryptographically verified journal pages (verified on open
-    /// and incrementally extended on commit, avoiding O(N^2) Ed25519 re-verification).
+    /// and incrementally extended on commit, avoiding O(N^2) ML-DSA-87 re-verification).
     cache: std::sync::Mutex<VerifiedCache>,
 }
 
@@ -939,10 +939,8 @@ impl HybridArgs {
                 audience,
                 graph_key,
             } => {
-                let key = ring::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(
-                    &std::fs::read(graph_key)?,
-                )
-                .map_err(|_| anyhow::anyhow!("invalid graph key"))?;
+                let key = irongraph_wire::MlDsa87KeyPair::from_bytes(&std::fs::read(graph_key)?)
+                    .map_err(|_| anyhow::anyhow!("invalid graph ML-DSA-87 key"))?;
                 ensure!(
                     journal.trust.receivers.contains_key(&audience),
                     "unconfigured receiver"
@@ -962,7 +960,8 @@ impl HybridArgs {
                     .receivers
                     .get(&audience)
                     .context("unknown receiver")?
-                    .resource;
+                    .resource
+                    .clone();
                 journal.usage(&msg, &key, now)?;
                 json!({"recorded":true,"succeeded":msg.body.succeeded})
             }

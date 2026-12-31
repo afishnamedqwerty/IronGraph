@@ -202,7 +202,8 @@ async fn usage_ingress(State(state): State<Service>, body: axum::body::Bytes) ->
                 .receivers
                 .get(&payload.audience)
                 .context("unknown receiver audience")?
-                .resource;
+                .resource
+                .clone();
             j.usage(&payload.receipt, &key, chrono::Utc::now().timestamp())
         })
         .await;
@@ -617,7 +618,7 @@ impl Endpoint {
 #[serde(deny_unknown_fields)]
 struct Sink {
     endpoint: Endpoint,
-    receipt_key: [u8; 32],
+    receipt_key: irongraph_wire::PubKey,
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -686,7 +687,7 @@ impl Journal {
     pub fn confirm_delivery(
         &self,
         receipt: &Signed<Delivery>,
-        key: &[u8; 32],
+        key: &irongraph_wire::PubKey,
         now: i64,
     ) -> Result<()> {
         receipt.verify(&self.trust.tenant, "irongraph", now, 300, key)?;
@@ -754,7 +755,7 @@ async fn deliver(client: &Client, state: &Service, sink: &Sink, case: Value) -> 
         receipt.body.digest == hash(&body)? && receipt.body.case_id == body["case_id"],
         "unrelated callback"
     );
-    let key = sink.receipt_key;
+    let key = sink.receipt_key.clone();
     state
         .with(move |j| j.confirm_delivery(&receipt, &key, chrono::Utc::now().timestamp()))
         .await
@@ -808,15 +809,17 @@ pub(super) fn check_config(
                     || config.sources.len() == trust.expected.len()),
             "missing service roles"
         );
+        let synthetic_fixture_pub = irongraph_wire::MlDsa87KeyPair::from_seed(&[42; 32])
+            .public_key()
+            .to_hex();
         let mut keys = BTreeSet::new();
         for (name, source) in &trust.expected {
             let producer = &trust.producers[name];
-            let key = hex::decode(&producer.public_key)?;
+            let pk = irongraph_wire::MlDsa87PublicKey::from_hex(&producer.public_key)?;
             ensure!(
-                keys.insert(key.clone())
-                    && key != [0; 32]
-                    && hex::encode(key)
-                        != "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+                keys.insert(pk.clone())
+                    && !pk.is_zero()
+                    && !pk.to_hex().eq_ignore_ascii_case(&synthetic_fixture_pub),
                 "duplicate, empty or fixture key"
             );
             ensure!(

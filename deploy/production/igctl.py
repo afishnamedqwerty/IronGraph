@@ -51,8 +51,26 @@ def files(root):
     return result
 
 
-def openssl(*args):
-    subprocess.run(["openssl", *args], check=True, stdout=subprocess.DEVNULL)
+def find_pqc_bin(release_dir=None):
+    env_bin = os.environ.get("IRONGRAPH_SERVER_BIN")
+    candidates = [
+        Path(release_dir) / "irongraph-server" if release_dir else None,
+        Path(env_bin) if env_bin else None,
+        Path(__file__).resolve().parent / "release/irongraph-server",
+        ROOT / "target/release/irongraph-server",
+        ROOT / "target/debug/irongraph-server",
+    ]
+    for cand in candidates:
+        if cand and cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    which = shutil.which("irongraph-server")
+    if which:
+        return which
+    raise ValueError("irongraph-server binary not found; run build.sh first")
+
+
+def pqc(release_dir, *args):
+    subprocess.run([find_pqc_bin(release_dir), "pqc", *args], check=True, stdout=subprocess.DEVNULL)
 
 
 def package(args):
@@ -67,15 +85,15 @@ def package(args):
     shutil.copytree(ROOT / "contracts", out / "contracts", symlinks=True)
     write(out / "manifest.json", json.dumps({"format": "irongraph.release.v1",
           "files": files(out)}, sort_keys=True, separators=(",", ":")))
-    openssl("pkeyutl", "-sign", "-rawin", "-inkey", args.signing_key,
-            "-in", out / "manifest.json", "-out", out / "manifest.sig")
+    pqc(out, "sign", "--key", args.signing_key,
+        "--in", out / "manifest.json", "--out", out / "manifest.sig")
     print("Release manifest SHA-256", sha(out / "manifest.json"))
 
 
 def verify(release, key):
     require(not release.is_symlink(), "invalid release directory")
-    openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", key,
-            "-in", release / "manifest.json", "-sigfile", release / "manifest.sig")
+    pqc(release, "verify", "--pub", key,
+        "--in", release / "manifest.json", "--sig", release / "manifest.sig")
     manifest = json.loads((release / "manifest.json").read_text())
     require(manifest.get("format") == "irongraph.release.v1"
             and manifest["files"] == files(release), "release checksum mismatch")
@@ -256,16 +274,18 @@ def qualify(root, directory):
             and data["trust_sha256"] == sha(root / "config/trust.json"), "wrong release, inventory or tenant")
     reviewers = data["reviewers"]
     require(len(reviewers) == 2 and reviewers[0] != reviewers[1], "independent review required")
+    approvers_hex = {
+        (k.lower() if isinstance(k, str) else bytes(k).hex())
+        for k in trust["review"]["approvers"]
+    }
     with tempfile.TemporaryDirectory() as tmp:
         message = Path(tmp) / "message"
         message.write_bytes(raw)
-        pub = Path(tmp) / "review.der"
         for index, key in enumerate(reviewers):
-            require(re.fullmatch("[a-f0-9]{64}",key) and list(bytes.fromhex(key)) in trust["review"]["approvers"],
+            require(re.fullmatch("[a-f0-9]{5184}", key) and key in approvers_hex,
                     "untrusted reviewer")
-            pub.write_bytes(bytes.fromhex("302a300506032b6570032100"+key))
-            openssl("pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-inkey", pub, "-rawin",
-                    "-in", message, "-sigfile", directory / f"review-{index}.sig")
+            pqc(root / "release", "verify", "--pub-hex", key,
+                "--in", message, "--sig", directory / f"review-{index}.sig")
     require(data["action"] in (
             "AutoCloseSituation", "BlockUnregisteredSecretConsumer", "QuarantineSecretArtifact",
             "RevokePubliclyExposedCredential", "InvokeKillSwitchInstance", "InvokeKillSwitchClass",
